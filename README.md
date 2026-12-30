@@ -1,4 +1,4 @@
-# Écrivez Libre
+# Écrivez Librement
 
 > **Write freely.** 面向 Windows 的轻量级开源 AI 悬浮手写输入桥接工具 —— 专治**中法草体混写、极度潦草字迹（狂草）与手写数学公式转 LaTeX**。
 
@@ -25,7 +25,7 @@ py -3.13 -m venv .venv
 ### 2. 启动程序
 * 双击根目录 `run.bat`（后台无黑窗启动），或终端运行：
 ```powershell
-.\.venv\Scripts\python.exe -m ecrivez_libre.main
+.\.venv\Scripts\python.exe -m ecrivez_librement.main
 ```
 
 ### 3. 配置引擎（本地或云端 BYOK）
@@ -33,7 +33,7 @@ py -3.13 -m venv .venv
 1. 选择预设（例如 **Ollama 本地免费**、**硅基流动**、**Gemini**、**OpenAI** 或 **自定义**）。
 2. 填入 **API Base URL**、**API Key**（本地 Ollama 留空即可）与 **视觉模型名**（如 `qwen2.5vl:3b` / `gemini-2.5-flash`）。
 3. 点击 **测试连接** 确认连通后点击 **保存配置**。
-   > 配置默认保存在 `%APPDATA%\EcrivezLibre\config.json`（位于代码仓库外，不会泄露密钥）。
+   > 配置默认保存在 `%APPDATA%\EcrivezLibrement\config.json`（位于代码仓库外，不会泄露密钥）。
 
 ### 常用快捷交互
 * `Alt + Shift + Space`：全局显示 / 隐藏手写板

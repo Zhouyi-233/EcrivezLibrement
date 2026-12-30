@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ecrivez-libre"
+name = "ecrivez-librement"
 version = "0.1.0"
 description = "Open-source Windows floating AI handwriting input bridge for multilingual cursive, messy handwriting, and LaTeX math."
 readme = "README.md"
@@ -24,7 +24,7 @@ ocr = [
 ]
 
 [project.scripts]
-ecrivez-libre = "ecrivez_libre.main:main"
+ecrivez-librement = "ecrivez_librement.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

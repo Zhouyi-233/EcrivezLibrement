@@ -1,4 +1,4 @@
-"""Application entry point for Écrivez Libre."""
+"""Application entry point for Écrivez Librement."""
 
 from __future__ import annotations
 

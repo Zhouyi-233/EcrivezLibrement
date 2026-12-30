@@ -1,4 +1,4 @@
-"""Unit tests for core non-UI modules of Écrivez Libre."""
+"""Unit tests for core non-UI modules of Écrivez Librement."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from ecrivez_libre.config import AppConfig, load_config, save_config
-from ecrivez_libre.engines.base import (
+from ecrivez_librement.config import AppConfig, load_config, save_config
+from ecrivez_librement.engines.base import (
     MODE_MATH_LATEX,
     MODE_MULTILINGUAL,
     build_prompts,
     clean_model_output,
 )
-from ecrivez_libre.ink.renderer import png_bytes_to_data_url, render_strokes_to_png
-from ecrivez_libre.ink.stroke import Stroke, StrokeHistory, union_bbox
+from ecrivez_librement.ink.renderer import png_bytes_to_data_url, render_strokes_to_png
+from ecrivez_librement.ink.stroke import Stroke, StrokeHistory, union_bbox
 
 
 def test_stroke_history_undo_redo_and_restore() -> None:
