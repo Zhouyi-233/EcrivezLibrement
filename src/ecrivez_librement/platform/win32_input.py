@@ -24,7 +24,10 @@ SW_SHOWNOACTIVATE = 4
 SW_SHOWMINNOACTIVE = 7
 
 # Window messages
+WM_ACTIVATE = 0x0006
 WM_MOUSEACTIVATE = 0x0021
+WM_CHAR = 0x0102
+WM_SYSCHAR = 0x0106
 MA_NOACTIVATE = 3
 WM_HOTKEY = 0x0312
 
@@ -156,6 +159,10 @@ if IS_WINDOWS:
     user32.SetWindowLongW.restype = wintypes.LONG
     user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
     user32.ShowWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.argtypes = ()
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+    user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.RegisterWindowMessageW.argtypes = (wintypes.LPCWSTR,)
     user32.RegisterWindowMessageW.restype = wintypes.UINT
     shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = (wintypes.LPCWSTR,)
@@ -261,6 +268,18 @@ def restore_no_activate(hwnd: int) -> bool:
     return bool(user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE))
 
 
+def get_foreground_window() -> int:
+    if not IS_WINDOWS:
+        return 0
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def set_foreground_window(hwnd: int) -> bool:
+    if not IS_WINDOWS or not hwnd:
+        return False
+    return bool(user32.SetForegroundWindow(wintypes.HWND(int(hwnd))))
+
+
 def register_global_hotkey(hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
     if not IS_WINDOWS or not hwnd:
         return False
@@ -319,6 +338,9 @@ def inject_via_unicode(text: str) -> bool:
             events.extend(_vk_pair(VK_RETURN))
         elif ch == "\t":
             events.extend(_vk_pair(VK_TAB))
+        elif ord(ch) < 32:
+            # Strip stray non-printable control chars that cause Win32 Edit controls to beep
+            continue
         else:
             raw = ch.encode("utf-16-le")
             for idx in range(0, len(raw), 2):

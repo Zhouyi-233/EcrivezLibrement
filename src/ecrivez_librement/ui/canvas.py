@@ -35,18 +35,23 @@ from ..platform.win32_input import (
     MOD_SHIFT,
     VK_F,
     VK_SPACE,
+    WM_ACTIVATE,
+    WM_CHAR,
     WM_HOTKEY,
     WM_MOUSEACTIVATE,
+    WM_SYSCHAR,
     apply_no_activate,
     clear_instance_hwnd,
     click_at,
     find_editable_control_point,
+    get_foreground_window,
     inject_text,
     minimize_no_activate,
     register_global_hotkey,
     register_toggle_window_message,
     restore_no_activate,
     send_backspaces,
+    set_foreground_window,
     unregister_global_hotkey,
     write_instance_hwnd,
 )
@@ -347,6 +352,7 @@ class FloatingInkWindow(QWidget):
         self._toggle_hotkey_ok = False
         self._fullscreen_hotkey_ok = False
         self._toggle_msg_id = register_toggle_window_message()
+        self._last_external_hwnd = 0
 
         self.setWindowTitle(APP_NAME)
         self.setWindowFlags(
@@ -749,6 +755,14 @@ class FloatingInkWindow(QWidget):
                 msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
                 if msg.message == WM_MOUSEACTIVATE:
                     return True, MA_NOACTIVATE
+                if msg.message == WM_ACTIVATE:
+                    if (msg.wParam & 0xFFFF) != 0 and msg.lParam:
+                        other = int(msg.lParam)
+                        if other != int(self.winId()):
+                            self._last_external_hwnd = other
+                if msg.message in (WM_CHAR, WM_SYSCHAR):
+                    # Swallow stray key chars so DefWindowProc never triggers Windows default beep
+                    return True, 0
                 if self._toggle_msg_id and msg.message == self._toggle_msg_id:
                     self.toggle_visibility()
                     return True, 0
@@ -1042,6 +1056,10 @@ class FloatingInkWindow(QWidget):
                     time.sleep(0.025)
                 ok = inject_text(text, strategy=self.config.inject_strategy)
         else:
+            # If our own pad somehow got focus (e.g. via taskbar click), restore user's previous editor first
+            if get_foreground_window() == int(self.winId()) and self._last_external_hwnd:
+                set_foreground_window(self._last_external_hwnd)
+                time.sleep(0.025)
             ok = inject_text(text, strategy=self.config.inject_strategy)
 
         self._last_committed_text = text
@@ -1082,6 +1100,8 @@ class FloatingInkWindow(QWidget):
     def open_settings(self) -> None:
         self.debounce_timer.stop()
         prev_lang = self.config.ui_language or "zh"
+        prev_fg = get_foreground_window()
+        my_hwnd = int(self.winId())
         dlg = SettingsDialog(self.config, parent=None)
         dlg.language_preview_changed.connect(self._on_language_preview)
         if dlg.exec():
@@ -1102,6 +1122,9 @@ class FloatingInkWindow(QWidget):
                 self.surface.lang_override = None
                 self._apply_config_to_ui()
                 self.language_changed.emit(prev_lang)
+        # Restore focus to the user's previous editor so the next commit never sends keys to a non-editable window (which triggers Windows beep)
+        if prev_fg and prev_fg != my_hwnd:
+            set_foreground_window(prev_fg)
 
     def cleanup(self) -> None:
         self.save_window_state()
