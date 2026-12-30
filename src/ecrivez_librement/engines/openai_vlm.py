@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -38,6 +39,14 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         if key:
             headers["Authorization"] = f"Bearer {key}"
         return headers
+
+    def _is_local_url(self, url: str) -> bool:
+        host = (urlparse(url).hostname or "").lower()
+        return host in ("localhost", "127.0.0.1", "::1")
+
+    def _make_client(self, url: str, timeout: float) -> httpx.Client:
+        # Bypass Windows system HTTP proxy (Clash/v2ray/etc.) for local servers
+        return httpx.Client(timeout=timeout, trust_env=not self._is_local_url(url))
 
     def recognize(
         self,
@@ -77,7 +86,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
 
         t0 = time.perf_counter()
         try:
-            with httpx.Client(timeout=self.config.timeout_sec) as client:
+            with self._make_client(url, self.config.timeout_sec) as client:
                 resp = client.post(url, headers=self._headers(), json=payload)
         except httpx.ConnectError as exc:
             raise RuntimeError(
@@ -112,7 +121,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
 
         t0 = time.perf_counter()
         try:
-            with httpx.Client(timeout=min(10.0, self.config.timeout_sec)) as client:
+            with self._make_client(models_url, min(10.0, self.config.timeout_sec)) as client:
                 resp = client.get(models_url, headers=self._headers())
             elapsed = (time.perf_counter() - t0) * 1000.0
             if resp.status_code == 200:
@@ -131,7 +140,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                 return False, self._format_http_error(resp)
             # Some providers disable /models; fallback to lightweight ping via /chat/completions
             chat_url = self._endpoint("/chat/completions")
-            with httpx.Client(timeout=min(12.0, self.config.timeout_sec)) as client:
+            with self._make_client(chat_url, min(12.0, self.config.timeout_sec)) as client:
                 ping = client.post(
                     chat_url,
                     headers=self._headers(),
