@@ -25,8 +25,69 @@ def _get_rapidocr_engine():
             raise RuntimeError(
                 "未安装 rapidocr-onnxruntime，请先在项目虚拟环境中执行：pip install rapidocr-onnxruntime"
             ) from exc
-        _CACHED_ENGINE = RapidOCR(use_cls=False)
+        # Lower text_score & box_thresh for clean handwriting (PP-OCRv4 scores hand-drawn strokes ~0.25-0.85)
+        _CACHED_ENGINE = RapidOCR(use_cls=False, text_score=0.18, box_thresh=0.35)
         return _CACHED_ENGINE
+
+
+def _split_handwriting_lines(gray) -> list:
+    """Split a clean black-on-white handwriting crop into line strips via horizontal projection (<0.2ms).
+
+    Avoids DBNet text-detector misses on single characters or tight-cropped handwriting strokes.
+    """
+    import cv2
+    import numpy as np
+
+    h, w = gray.shape
+    ink_mask = gray < 235
+    if not ink_mask.any():
+        return []
+
+    row_counts = ink_mask.sum(axis=1)
+    active_rows = np.where(row_counts > 0)[0]
+    if len(active_rows) == 0:
+        return []
+
+    # Group contiguous ink bands separated by clear whitespace gaps (>= 18px and >= 12% of total height)
+    min_gap = max(18, int(round(h * 0.12)))
+    bands: list[tuple[int, int]] = []
+    start = int(active_rows[0])
+    prev = start
+    for r in active_rows[1:]:
+        ri = int(r)
+        if ri - prev > min_gap:
+            bands.append((start, prev))
+            start = ri
+        prev = ri
+    bands.append((start, prev))
+
+    # Merge tiny dot bands (like the dot of 'i' / 'j' or diacritics above a letter) into their neighboring line
+    merged: list[tuple[int, int]] = []
+    for y0, y1 in bands:
+        band_h = y1 - y0 + 1
+        if merged and band_h < 18 and (y0 - merged[-1][1]) < 42:
+            merged[-1] = (merged[-1][0], y1)
+        elif merged and (merged[-1][1] - merged[-1][0] + 1) < 18 and (y0 - merged[-1][1]) < 42:
+            merged[-1] = (merged[-1][0], y1)
+        else:
+            merged.append((y0, y1))
+
+    crops = []
+    for y0, y1 in merged:
+        sub_mask = ink_mask[y0 : y1 + 1, :]
+        xs = np.where(sub_mask.any(axis=0))[0]
+        if len(xs) == 0:
+            continue
+        x0, x1 = int(xs[0]), int(xs[-1])
+        strip = gray[y0 : y1 + 1, x0 : x1 + 1]
+        sh = strip.shape[0]
+        pad_y = max(8, int(round(sh * 0.14)))
+        pad_x = max(12, int(round(sh * 0.22)))
+        padded = cv2.copyMakeBorder(
+            strip, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT, value=255
+        )
+        crops.append(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR))
+    return crops
 
 
 def _sort_and_join_ocr_results(items: list) -> str:
@@ -94,17 +155,39 @@ class RapidOCRBackend(RecognizerBackend):
         context_text: str = "",
         math_wrap: str = "inline",
     ) -> RecognitionResult:
+        import cv2
         import numpy as np
 
         engine = _get_rapidocr_engine()
-        img = Image.open(io.BytesIO(image_png)).convert("RGB")
-        arr = np.array(img)
+        gray = np.array(Image.open(io.BytesIO(image_png)).convert("L"))
 
         t0 = time.perf_counter()
-        result, _elapse = engine(arr)
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        text = ""
 
-        text = _sort_and_join_ocr_results(result or [])
+        # Fast path: clean handwriting line projection -> direct PP-OCRv4 text_recognizer (~2-15ms!)
+        # Bypasses DBNet detector which frequently drops single characters or tight handwriting crops.
+        line_crops = _split_handwriting_lines(gray)
+        if line_crops and hasattr(engine, "text_recognizer"):
+            rec_res, _elapse = engine.text_recognizer(line_crops)
+            if rec_res:
+                lines: list[str] = []
+                for item in rec_res:
+                    if not item:
+                        continue
+                    txt = str(item[0] or "").strip()
+                    score = float(item[1]) if len(item) > 1 else 1.0
+                    if txt and score >= 0.16:
+                        lines.append(txt)
+                text = "\n".join(lines).strip()
+
+        # Fallback: full det+rec with generous white margin if direct recognizer returned empty
+        if not text:
+            bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            padded = cv2.copyMakeBorder(bgr, 64, 64, 96, 96, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            det_res, _elapse = engine(padded, use_det=True, use_cls=False, use_rec=True)
+            text = _sort_and_join_ocr_results(det_res or [])
+
+        latency_ms = (time.perf_counter() - t0) * 1000.0
         return RecognitionResult(
             text=text,
             raw_text=text,

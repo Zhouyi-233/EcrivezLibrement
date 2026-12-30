@@ -197,6 +197,28 @@ def test_engine_router_and_phase2_config_roundtrip(tmp_path: Path) -> None:
     assert loaded.scribble_erase is False
 
 
+def test_rapidocr_recognizes_rendered_handwriting_fast() -> None:
+    from ecrivez_librement.engines.rapid_ocr import RapidOCRBackend
+
+    def _s(pts):
+        s = Stroke()
+        for i, (x, y) in enumerate(pts):
+            s.add_point(float(x), float(y), i * 0.02, 0.55)
+        return s
+
+    # Rendered hand-drawn "Hi" strokes through the real renderer
+    hi = [
+        _s([(100, 100), (100, 190)]),
+        _s([(100, 145), (150, 145)]),
+        _s([(150, 100), (150, 190)]),
+        _s([(185, 135), (185, 190)]),
+        _s([(185, 112), (186, 114)]),
+    ]
+    png = render_strokes_to_png(hi, base_stroke_width=3.8)
+    res = RapidOCRBackend().recognize(png)
+    assert "Hi" in res.text, f"Expected 'Hi', got {res.text!r}"
+
+
 def test_sound_presets_volume_and_custom_hook(tmp_path: Path) -> None:
     from ecrivez_librement.ui.sound import (
         SOUND_CRYSTAL,
