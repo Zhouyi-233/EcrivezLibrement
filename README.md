@@ -7,7 +7,7 @@
 - **原生数位板压感 & 鼠标兼容**：基于 PySide6（LGPLv3）的 `QTabletEvent` + 防重状态机，支持 Wacom / 高漫 / Surface Pen 压感与鼠标流畅书写。
 - **无视系统输入法直接上屏**：主通道使用 Win32 `SendInput (KEYEVENTF_UNICODE)`，即使系统处于中文拼音输入态也能精准输出汉字与法语重音符号（`é, è, ê, ç, à, œ`）；超长文本自动降级为「剪贴板粘贴并还原」。
 - **可插拔 OpenAI 兼容视觉引擎**：一套代码同时支持：
-  - **本地免费离线**：Ollama（`http://localhost:11434/v1`）、LM Studio、llama.cpp server
+  - **本地免费离线**：`llama.cpp` Vulkan（`http://localhost:8080/v1`，推荐 `Qwen3.5-4B` + `mmproj-F16`）、LM Studio、Ollama
   - **云端 BYOK**：Gemini OpenAI 兼容接口、硅基流动 SiliconFlow、OpenAI 等
 - **双模式 + 异步续写 + 一键撤回上屏**：
   - `多语狂草`（默认中/法/英混排，附带最近 30 字上下文纠错）
@@ -30,8 +30,8 @@ py -3.13 -m venv .venv
 
 ### 3. 配置引擎（本地或云端 BYOK）
 点击悬浮窗右上角 **`⚙`** 打开设置：
-1. 选择预设（例如 **Ollama 本地免费**、**硅基流动**、**Gemini**、**OpenAI** 或 **自定义**）。
-2. 填入 **API Base URL**、**API Key**（本地 Ollama 留空即可）与 **视觉模型名**（如 `qwen2.5vl:3b` / `gemini-2.5-flash`）。
+1. 若使用本机 `llama.cpp`：先启动 `D:\llama.cpp\start-qwen3.5-4b.bat`，客户端默认已配好 `http://localhost:8080/v1` 与模型 `qwen3.5-4b`，直接可用。
+2. 若使用云端 BYOK 或其他本地服务：在预设中选择对应服务，填入 **API Base URL**、**API Key** 与 **视觉模型名**。
 3. 点击 **测试连接** 确认连通后点击 **保存配置**。
    > 配置默认保存在 `%APPDATA%\EcrivezLibrement\config.json`（位于代码仓库外，不会泄露密钥）。
 
