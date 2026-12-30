@@ -7,6 +7,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, 
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from .. import APP_NAME
+from ..i18n import tr
 
 
 def create_app_icon() -> QIcon:
@@ -18,13 +19,17 @@ def create_app_icon() -> QIcon:
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    # Rounded dark-indigo badge
     p.setBrush(QColor("#1E293B"))
     p.setPen(Qt.PenStyle.NoPen)
     p.drawRoundedRect(4, 4, size - 8, size - 8, 14, 14)
 
-    # Flowing calligraphy stroke + nib dot
-    pen = QPen(QColor("#38BDF8"), 4.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    pen = QPen(
+        QColor("#38BDF8"),
+        4.5,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
     p.setPen(pen)
     path = QPainterPath()
     path.moveTo(QPointF(16, 44))
@@ -41,29 +46,47 @@ def create_app_icon() -> QIcon:
 
 
 class AppTrayIcon(QSystemTrayIcon):
-    def __init__(self, on_toggle, on_settings, on_quit, parent=None) -> None:
+    def __init__(
+        self,
+        on_toggle,
+        on_fullscreen,
+        on_settings,
+        on_quit,
+        lang: str = "zh",
+        parent=None,
+    ) -> None:
         super().__init__(create_app_icon(), parent)
-        self.setToolTip(f"{APP_NAME} — AI 自由手写板 (Alt+Shift+Space 显隐)")
+        self._on_toggle = on_toggle
 
         menu = QMenu()
-        toggle_action = QAction("显示 / 隐藏手写板 (Alt+Shift+Space)", menu)
-        toggle_action.triggered.connect(on_toggle)
-        menu.addAction(toggle_action)
+        self.toggle_action = QAction("", menu)
+        self.toggle_action.triggered.connect(on_toggle)
+        menu.addAction(self.toggle_action)
 
-        settings_action = QAction("打开引擎与偏好设置...", menu)
-        settings_action.triggered.connect(on_settings)
-        menu.addAction(settings_action)
+        self.fullscreen_action = QAction("", menu)
+        self.fullscreen_action.triggered.connect(on_fullscreen)
+        menu.addAction(self.fullscreen_action)
+
+        self.settings_action = QAction("", menu)
+        self.settings_action.triggered.connect(on_settings)
+        menu.addAction(self.settings_action)
 
         menu.addSeparator()
 
-        quit_action = QAction(f"退出 {APP_NAME}", menu)
-        quit_action.triggered.connect(on_quit)
-        menu.addAction(quit_action)
+        self.quit_action = QAction("", menu)
+        self.quit_action.triggered.connect(on_quit)
+        menu.addAction(self.quit_action)
 
         self.setContextMenu(menu)
         self.activated.connect(self._on_activated)
+        self.update_language(lang)
 
-        self._on_toggle = on_toggle
+    def update_language(self, lang: str) -> None:
+        self.setToolTip(tr(lang, "tray_tooltip", app=APP_NAME))
+        self.toggle_action.setText(tr(lang, "tray_toggle"))
+        self.fullscreen_action.setText(tr(lang, "tray_fullscreen"))
+        self.settings_action.setText(tr(lang, "tray_settings"))
+        self.quit_action.setText(tr(lang, "tray_quit", app=APP_NAME))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (

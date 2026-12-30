@@ -1,15 +1,14 @@
-"""Non-activating floating ink canvas and async recognition controller."""
+"""Non-activating floating ink canvas (compact & fullscreen) and async recognition controller."""
 
 from __future__ import annotations
 
 import ctypes
-import sys
 import time
 from collections import deque
 from copy import deepcopy
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPen, QTabletEvent
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QMouseEvent, QPainter, QPainterPath, QPen, QTabletEvent
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -23,6 +22,7 @@ from .. import APP_NAME
 from ..config import AppConfig, save_config
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL, RecognitionResult
 from ..engines.openai_vlm import OpenAICompatibleVLMBackend
+from ..i18n import tr
 from ..ink.renderer import render_strokes_to_png
 from ..ink.stroke import Stroke, StrokeHistory
 from ..platform.win32_input import (
@@ -31,6 +31,7 @@ from ..platform.win32_input import (
     MOD_ALT,
     MOD_NOREPEAT,
     MOD_SHIFT,
+    VK_F,
     VK_SPACE,
     WM_HOTKEY,
     WM_MOUSEACTIVATE,
@@ -40,12 +41,14 @@ from ..platform.win32_input import (
     send_backspaces,
     unregister_global_hotkey,
 )
+from .icons import create_fullscreen_icon, create_gear_icon, create_hide_icon
 from .settings import SettingsDialog
 
 if IS_WINDOWS:
     from ctypes import wintypes
 
 HOTKEY_TOGGLE_ID = 1001
+HOTKEY_FULLSCREEN_ID = 1002
 
 
 class _RecognizeWorker(QThread):
@@ -95,6 +98,7 @@ class InkSurface(QWidget):
         super().__init__(parent)
         self.config = config
         self.history = StrokeHistory()
+        self.is_fullscreen = False
         self._current_stroke: Stroke | None = None
         self._tablet_active = False
         self._mouse_active = False
@@ -221,24 +225,28 @@ class InkSurface(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         rect = self.rect()
-        # Subtle notebook guide lines
-        guide_pen = QPen(QColor(148, 163, 184, 55), 1, Qt.PenStyle.DashLine)
-        painter.setPen(guide_pen)
-        step = 56
-        y = step
-        while y < rect.height() - 12:
-            painter.drawLine(14, y, rect.width() - 14, y)
-            y += step
+        # Guide lines only in compact card mode so fullscreen stays crystal-clear over documents
+        if not self.is_fullscreen:
+            guide_pen = QPen(QColor(148, 163, 184, 55), 1, Qt.PenStyle.DashLine)
+            painter.setPen(guide_pen)
+            step = 56
+            y = step
+            while y < rect.height() - 12:
+                painter.drawLine(14, y, rect.width() - 14, y)
+                y += step
 
-        # Empty placeholder hint
+        # Minimalist centered placeholder matching project name
         if not self.has_ink():
-            painter.setPen(QColor(148, 163, 184, 175))
-            font = QFont("Microsoft YaHei UI", 10)
+            alpha = 115 if self.is_fullscreen else 165
+            painter.setPen(QColor(100, 116, 139, alpha))
+            font = QFont("Microsoft YaHei UI", 16 if self.is_fullscreen else 11)
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.0)
             painter.setFont(font)
+            lang = self.config.ui_language or "zh"
             hint = (
-                "在此自由书写中文 / 法语草体 / 英文…"
+                tr(lang, "placeholder_multilingual")
                 if self.config.mode == MODE_MULTILINGUAL
-                else "在此手写数学公式（自动转 LaTeX 上屏）…"
+                else tr(lang, "placeholder_math")
             )
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, hint)
 
@@ -285,7 +293,9 @@ class InkSurface(QWidget):
 
 
 class FloatingInkWindow(QWidget):
-    """Frameless, always-on-top, non-activating floating ink input pad."""
+    """Frameless, always-on-top, non-activating floating ink pad (compact & fullscreen)."""
+
+    language_changed = Signal(str)
 
     def __init__(self, config: AppConfig) -> None:
         super().__init__(None)
@@ -295,12 +305,16 @@ class FloatingInkWindow(QWidget):
         self._resize_start_pos: QPoint | None = None
         self._resize_start_size = None
 
+        self._is_fullscreen = False
+        self._saved_normal_geometry: QRect | None = None
+
         self._active_workers: list[_RecognizeWorker] = []
         self._pending_jobs = 0
         self._last_committed_text = ""
         self._context_buffer: deque[str] = deque(maxlen=60)
         self._last_commit_ts = 0.0
-        self._hotkey_registered = False
+        self._toggle_hotkey_ok = False
+        self._fullscreen_hotkey_ok = False
 
         self.setWindowTitle(APP_NAME)
         self.setWindowFlags(
@@ -312,7 +326,7 @@ class FloatingInkWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setMinimumSize(420, 170)
+        self.setMinimumSize(460, 170)
 
         self.debounce_timer = QTimer(self)
         self.debounce_timer.setSingleShot(True)
@@ -322,10 +336,13 @@ class FloatingInkWindow(QWidget):
         self._restore_geometry()
         self._apply_config_to_ui()
 
+    def _t(self, key: str, **kwargs) -> str:
+        return tr(self.config.ui_language or "zh", key, **kwargs)
+
     def _build_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
-        outer.setSpacing(0)
+        self.outer_layout = QVBoxLayout(self)
+        self.outer_layout.setContentsMargins(6, 6, 6, 6)
+        self.outer_layout.setSpacing(0)
 
         self.card = QWidget(self)
         self.card.setObjectName("InkCard")
@@ -334,52 +351,58 @@ class FloatingInkWindow(QWidget):
         card_layout.setContentsMargins(10, 6, 10, 6)
         card_layout.setSpacing(4)
 
-        # --- Top floating toolbar ---
-        top = QHBoxLayout()
+        # --- Top floating toolbar (wrapped in container so fullscreen gets a crisp frosted pill) ---
+        self.toolbar_container = QWidget(self.card)
+        self.toolbar_container.setObjectName("ToolbarPill")
+        self.toolbar_container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        top = QHBoxLayout(self.toolbar_container)
+        top.setContentsMargins(4, 2, 4, 2)
         top.setSpacing(6)
 
         self.drag_handle = QLabel(f"⋮⋮ {APP_NAME}")
         self.drag_handle.setCursor(Qt.CursorShape.SizeAllCursor)
         self.drag_handle.setStyleSheet(
-            "color: #334155; font-weight: 600; font-size: 12px; padding: 2px 6px;"
+            "color: #334155; font-weight: 600; font-size: 12px; padding: 2px 4px;"
         )
         self.drag_handle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         top.addWidget(self.drag_handle)
 
-        self.mode_btn = self._make_btn("多语狂草", "切换模式：多语狂草 / LaTeX 公式")
+        self.mode_btn = self._make_btn("", "")
         self.mode_btn.clicked.connect(self.toggle_mode)
         top.addWidget(self.mode_btn)
 
         top.addStretch()
 
-        self.submit_btn = self._make_btn("提交", "立即识别当前笔迹并上屏 (也可右键/笔侧键)")
+        self.submit_btn = self._make_btn("", "")
         self.submit_btn.clicked.connect(self.trigger_recognition)
         top.addWidget(self.submit_btn)
 
-        self.undo_btn = self._make_btn("撤销", "撤销上一笔")
+        self.undo_btn = self._make_btn("", "")
         self.undo_btn.clicked.connect(self._on_undo_stroke)
         top.addWidget(self.undo_btn)
 
-        self.clear_btn = self._make_btn("清空", "清空当前画布")
+        self.clear_btn = self._make_btn("", "")
         self.clear_btn.clicked.connect(self._on_clear)
         top.addWidget(self.clear_btn)
 
-        self.rollback_btn = self._make_btn("撤回上屏", "删除刚刚上屏的错字并恢复笔迹")
+        self.rollback_btn = self._make_btn("", "")
         self.rollback_btn.setEnabled(False)
         self.rollback_btn.clicked.connect(self._on_rollback_commit)
         top.addWidget(self.rollback_btn)
 
-        self.settings_btn = self._make_btn("⚙", "打开引擎与偏好设置")
-        self.settings_btn.setFixedWidth(28)
+        self.fullscreen_btn = self._make_icon_btn(create_fullscreen_icon(active=False), "")
+        self.fullscreen_btn.clicked.connect(self.toggle_fullscreen)
+        top.addWidget(self.fullscreen_btn)
+
+        self.settings_btn = self._make_icon_btn(create_gear_icon(), "")
         self.settings_btn.clicked.connect(self.open_settings)
         top.addWidget(self.settings_btn)
 
-        self.hide_btn = self._make_btn("—", "隐藏到系统托盘 (Alt+Shift+Space 呼出)")
-        self.hide_btn.setFixedWidth(26)
+        self.hide_btn = self._make_icon_btn(create_hide_icon(), "")
         self.hide_btn.clicked.connect(self.hide)
         top.addWidget(self.hide_btn)
 
-        card_layout.addLayout(top)
+        card_layout.addWidget(self.toolbar_container)
 
         # --- Ink Surface ---
         self.surface = InkSurface(self.config, self.card)
@@ -389,9 +412,13 @@ class FloatingInkWindow(QWidget):
         card_layout.addWidget(self.surface, stretch=1)
 
         # --- Bottom status strip ---
-        bottom = QHBoxLayout()
+        self.bottom_bar = QWidget(self.card)
+        self.bottom_bar.setObjectName("BottomPill")
+        self.bottom_bar.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        bottom = QHBoxLayout(self.bottom_bar)
+        bottom.setContentsMargins(6, 2, 4, 2)
         bottom.setSpacing(6)
-        self.status_label = QLabel("就绪 · 写字不抢焦点 · Alt+Shift+Space 显隐")
+        self.status_label = QLabel()
         self.status_label.setStyleSheet("color: #64748B; font-size: 11px;")
         self.status_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         bottom.addWidget(self.status_label, stretch=1)
@@ -402,8 +429,8 @@ class FloatingInkWindow(QWidget):
         self.resize_grip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         bottom.addWidget(self.resize_grip)
 
-        card_layout.addLayout(bottom)
-        outer.addWidget(self.card)
+        card_layout.addWidget(self.bottom_bar)
+        self.outer_layout.addWidget(self.card)
 
         self._update_card_style(busy=False)
 
@@ -412,19 +439,20 @@ class FloatingInkWindow(QWidget):
         btn.setToolTip(tooltip)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedHeight(25)
         btn.setStyleSheet(
             """
             QPushButton {
-                background-color: rgba(241, 245, 249, 220);
+                background-color: rgba(241, 245, 249, 230);
                 color: #1E293B;
-                border: 1px solid rgba(203, 213, 225, 210);
+                border: 1px solid rgba(203, 213, 225, 220);
                 border-radius: 6px;
-                padding: 3px 8px;
+                padding: 2px 8px;
                 font-size: 11px;
                 font-family: "Microsoft YaHei UI";
             }
             QPushButton:hover {
-                background-color: rgba(226, 232, 240, 240);
+                background-color: rgba(226, 232, 240, 245);
                 border-color: #94A3B8;
             }
             QPushButton:pressed {
@@ -438,22 +466,76 @@ class FloatingInkWindow(QWidget):
         )
         return btn
 
-    def _update_card_style(self, busy: bool) -> None:
-        alpha = max(140, min(255, int(round(self.config.canvas_opacity * 255))))
-        border = "#38BDF8" if busy else "rgba(148, 163, 184, 180)"
-        bw = "2px" if busy else "1px"
-        self.card.setStyleSheet(
-            f"""
-            QWidget#InkCard {{
-                background-color: rgba(255, 255, 255, {alpha});
-                border: {bw} solid {border};
-                border-radius: 12px;
-            }}
+    def _make_icon_btn(self, icon: QIcon, tooltip: str) -> QPushButton:
+        btn = QPushButton()
+        btn.setIcon(icon)
+        btn.setIconSize(QSize(15, 15))
+        btn.setFixedSize(28, 25)
+        btn.setToolTip(tooltip)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setStyleSheet(
+            """
+            QPushButton {
+                background-color: rgba(241, 245, 249, 230);
+                border: 1px solid rgba(203, 213, 225, 220);
+                border-radius: 6px;
+                padding: 0px;
+            }
+            QPushButton:hover {
+                background-color: rgba(226, 232, 240, 245);
+                border-color: #94A3B8;
+            }
+            QPushButton:pressed {
+                background-color: rgba(203, 213, 225, 255);
+            }
             """
         )
+        return btn
+
+    def _update_card_style(self, busy: bool) -> None:
+        if self._is_fullscreen:
+            alpha = max(16, min(180, int(round(self.config.fullscreen_opacity * 255))))
+            border = "#38BDF8" if busy else "rgba(56, 189, 248, 120)"
+            self.card.setStyleSheet(
+                f"""
+                QWidget#InkCard {{
+                    background-color: rgba(255, 255, 255, {alpha});
+                    border: 2px solid {border};
+                    border-radius: 0px;
+                }}
+                QWidget#ToolbarPill {{
+                    background-color: rgba(255, 255, 255, 238);
+                    border: 1px solid rgba(203, 213, 225, 220);
+                    border-radius: 10px;
+                }}
+                QWidget#BottomPill {{
+                    background-color: rgba(255, 255, 255, 220);
+                    border: 1px solid rgba(203, 213, 225, 190);
+                    border-radius: 8px;
+                }}
+                """
+            )
+        else:
+            alpha = max(140, min(255, int(round(self.config.canvas_opacity * 255))))
+            border = "#38BDF8" if busy else "rgba(148, 163, 184, 180)"
+            bw = "2px" if busy else "1px"
+            self.card.setStyleSheet(
+                f"""
+                QWidget#InkCard {{
+                    background-color: rgba(255, 255, 255, {alpha});
+                    border: {bw} solid {border};
+                    border-radius: 12px;
+                }}
+                QWidget#ToolbarPill, QWidget#BottomPill {{
+                    background-color: transparent;
+                    border: none;
+                }}
+                """
+            )
 
     def _restore_geometry(self) -> None:
-        self.resize(max(420, self.config.canvas_width), max(170, self.config.canvas_height))
+        self.resize(max(460, self.config.canvas_width), max(170, self.config.canvas_height))
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -466,16 +548,44 @@ class FloatingInkWindow(QWidget):
                 y = avail.bottom() - self.height() - 48
                 self.move(x, y)
 
+    def _apply_translations(self) -> None:
+        self.mode_btn.setToolTip(self._t("tip_mode"))
+        self.submit_btn.setText(self._t("btn_submit"))
+        self.submit_btn.setToolTip(self._t("tip_submit"))
+        self.undo_btn.setText(self._t("btn_undo"))
+        self.undo_btn.setToolTip(self._t("tip_undo"))
+        self.clear_btn.setText(self._t("btn_clear"))
+        self.clear_btn.setToolTip(self._t("tip_clear"))
+        self.rollback_btn.setText(self._t("btn_rollback"))
+        self.rollback_btn.setToolTip(self._t("tip_rollback"))
+        self.fullscreen_btn.setToolTip(
+            self._t("tip_fullscreen_exit") if self._is_fullscreen else self._t("tip_fullscreen_enter")
+        )
+        self.settings_btn.setToolTip(self._t("tip_settings"))
+        self.hide_btn.setToolTip(self._t("tip_hide"))
+
     def _apply_config_to_ui(self) -> None:
         self.surface.config = self.config
+        self._apply_translations()
+
         if self.config.mode == MODE_MATH_LATEX:
-            self.mode_btn.setText("LaTeX 公式")
+            self.mode_btn.setText(self._t("mode_math"))
             self.mode_btn.setStyleSheet(
-                self.mode_btn.styleSheet()
-                + "QPushButton { background-color: #DBEAFE; color: #1D4ED8; border-color: #93C5FD; }"
+                """
+                QPushButton {
+                    background-color: #DBEAFE;
+                    color: #1D4ED8;
+                    border: 1px solid #93C5FD;
+                    border-radius: 6px;
+                    padding: 2px 8px;
+                    font-size: 11px;
+                    font-family: "Microsoft YaHei UI";
+                }
+                QPushButton:hover { background-color: #BFDBFE; }
+                """
             )
         else:
-            self.mode_btn.setText("多语狂草")
+            self.mode_btn.setText(self._t("mode_multilingual"))
             self.mode_btn.setStyleSheet(
                 """
                 QPushButton {
@@ -483,31 +593,77 @@ class FloatingInkWindow(QWidget):
                     color: #047857;
                     border: 1px solid #A7F3D0;
                     border-radius: 6px;
-                    padding: 3px 8px;
+                    padding: 2px 8px;
                     font-size: 11px;
                     font-family: "Microsoft YaHei UI";
                 }
                 QPushButton:hover { background-color: #D1FAE5; }
                 """
             )
+
         self._update_card_style(busy=self._pending_jobs > 0)
         self.surface.update()
 
         if not self.config.api_base_url or not self.config.model:
-            self._set_status("首次使用请点击右上角 ⚙ 配置本地 Ollama 或云端 API Key", color="#D97706")
+            self._set_status(self._t("status_setup_hint"), color="#D97706")
+        else:
+            self._set_status(self._t("status_ready"), color="#64748B")
 
     def _set_status(self, text: str, color: str = "#64748B") -> None:
         self.status_label.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.status_label.setText(text)
 
-    # --- Win32 non-activating + global hotkey integration ---
+    # --- Fullscreen free-writing mode ---
+    def toggle_fullscreen(self) -> None:
+        if not self.isVisible():
+            self.show()
+        if not self._is_fullscreen:
+            self._saved_normal_geometry = self.geometry()
+            self._is_fullscreen = True
+            self.surface.is_fullscreen = True
+            self.outer_layout.setContentsMargins(0, 0, 0, 0)
+            self.resize_grip.setVisible(False)
+            self.drag_handle.setCursor(Qt.CursorShape.ArrowCursor)
+            self.fullscreen_btn.setIcon(create_fullscreen_icon(active=True, color="#0284C7"))
+            self.fullscreen_btn.setToolTip(self._t("tip_fullscreen_exit"))
+
+            screen = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
+            if screen is not None:
+                self.setGeometry(screen.availableGeometry())
+            self._update_card_style(busy=self._pending_jobs > 0)
+            apply_no_activate(int(self.winId()))
+            self.surface.update()
+            self._set_status(self._t("status_fullscreen_on"), color="#0284C7")
+        else:
+            self._is_fullscreen = False
+            self.surface.is_fullscreen = False
+            self.outer_layout.setContentsMargins(6, 6, 6, 6)
+            self.resize_grip.setVisible(True)
+            self.drag_handle.setCursor(Qt.CursorShape.SizeAllCursor)
+            self.fullscreen_btn.setIcon(create_fullscreen_icon(active=False))
+            self.fullscreen_btn.setToolTip(self._t("tip_fullscreen_enter"))
+
+            if self._saved_normal_geometry is not None:
+                self.setGeometry(self._saved_normal_geometry)
+            else:
+                self._restore_geometry()
+            self._update_card_style(busy=self._pending_jobs > 0)
+            apply_no_activate(int(self.winId()))
+            self.surface.update()
+            self._set_status(self._t("status_fullscreen_off"), color="#64748B")
+
+    # --- Win32 non-activating + global hotkeys ---
     def showEvent(self, event) -> None:
         super().showEvent(event)
         hwnd = int(self.winId())
         apply_no_activate(hwnd)
-        if not self._hotkey_registered:
-            self._hotkey_registered = register_global_hotkey(
+        if not self._toggle_hotkey_ok:
+            self._toggle_hotkey_ok = register_global_hotkey(
                 hwnd, HOTKEY_TOGGLE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE
+            )
+        if not self._fullscreen_hotkey_ok:
+            self._fullscreen_hotkey_ok = register_global_hotkey(
+                hwnd, HOTKEY_FULLSCREEN_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F
             )
 
     def nativeEvent(self, eventType, message):
@@ -516,9 +672,13 @@ class FloatingInkWindow(QWidget):
                 msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
                 if msg.message == WM_MOUSEACTIVATE:
                     return True, MA_NOACTIVATE
-                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_TOGGLE_ID:
-                    self.toggle_visibility()
-                    return True, 0
+                if msg.message == WM_HOTKEY:
+                    if msg.wParam == HOTKEY_TOGGLE_ID:
+                        self.toggle_visibility()
+                        return True, 0
+                    if msg.wParam == HOTKEY_FULLSCREEN_ID:
+                        self.toggle_fullscreen()
+                        return True, 0
             except Exception:
                 pass
         return super().nativeEvent(eventType, message)
@@ -530,9 +690,9 @@ class FloatingInkWindow(QWidget):
             self.show()
             apply_no_activate(int(self.winId()))
 
-    # --- Dragging & resizing without stealing focus ---
+    # --- Dragging & resizing (disabled in fullscreen) ---
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+        if not self._is_fullscreen and event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
             grip_rect = QRect(self.width() - 28, self.height() - 28, 28, 28)
             if grip_rect.contains(pos):
@@ -572,38 +732,45 @@ class FloatingInkWindow(QWidget):
         super().mouseReleaseEvent(event)
 
     def save_window_state(self) -> None:
-        self.config.canvas_width = self.width()
-        self.config.canvas_height = self.height()
-        self.config.canvas_x = self.x()
-        self.config.canvas_y = self.y()
+        if self._is_fullscreen and self._saved_normal_geometry is not None:
+            g = self._saved_normal_geometry
+            self.config.canvas_width = g.width()
+            self.config.canvas_height = g.height()
+            self.config.canvas_x = g.x()
+            self.config.canvas_y = g.y()
+        elif not self._is_fullscreen:
+            self.config.canvas_width = self.width()
+            self.config.canvas_height = self.height()
+            self.config.canvas_x = self.x()
+            self.config.canvas_y = self.y()
         save_config(self.config)
 
     # --- Ink lifecycle & async VLM recognition ---
     def _on_stroke_started(self) -> None:
         self.debounce_timer.stop()
-        self._set_status("书写中...", color="#2563EB")
+        self._set_status(self._t("status_writing"), color="#2563EB")
 
     def _on_stroke_finished(self) -> None:
         if self.config.auto_commit:
             self.debounce_timer.start(max(250, int(self.config.debounce_ms)))
             self._set_status(
-                f"停笔 {self.config.debounce_ms}ms 后自动上屏（右键/点击「提交」可立即识别）",
+                self._t("status_waiting_auto", ms=self.config.debounce_ms),
                 color="#64748B",
             )
         else:
-            self._set_status("点击「提交」或右键/笔侧键识别上屏", color="#64748B")
+            self._set_status(self._t("status_waiting_manual"), color="#64748B")
 
     def _on_undo_stroke(self) -> None:
         self.debounce_timer.stop()
         if self.surface.undo_stroke():
-            self._set_status("已撤销上一笔", color="#64748B")
+            self._set_status(self._t("status_undone"), color="#64748B")
             if self.surface.has_ink() and self.config.auto_commit:
                 self.debounce_timer.start(max(250, int(self.config.debounce_ms)))
 
     def _on_clear(self) -> None:
         self.debounce_timer.stop()
         self.surface.clear_ink()
-        self._set_status("画布已清空", color="#64748B")
+        self._set_status(self._t("status_cleared"), color="#64748B")
 
     def toggle_mode(self) -> None:
         self.config.mode = (
@@ -611,8 +778,12 @@ class FloatingInkWindow(QWidget):
         )
         save_config(self.config)
         self._apply_config_to_ui()
-        label = "LaTeX 公式模式" if self.config.mode == MODE_MATH_LATEX else "多语狂草模式"
-        self._set_status(f"已切换至：{label}", color="#0F766E")
+        label = (
+            self._t("mode_math")
+            if self.config.mode == MODE_MATH_LATEX
+            else self._t("mode_multilingual")
+        )
+        self._set_status(self._t("status_mode_switched", label=label), color="#0F766E")
 
     def _current_context(self) -> str:
         if not self.config.context_enabled:
@@ -633,7 +804,8 @@ class FloatingInkWindow(QWidget):
 
         self._pending_jobs += 1
         self._update_card_style(busy=True)
-        self._set_status(f"正在识别 ({self.config.model or '未配置模型'})… 可继续写下一句", color="#0284C7")
+        model_label = self.config.model or self._t("model_unset")
+        self._set_status(self._t("status_recognizing", model=model_label), color="#0284C7")
 
         worker = _RecognizeWorker(
             config=self.config,
@@ -656,7 +828,7 @@ class FloatingInkWindow(QWidget):
     def _on_recognition_succeeded(self, result: RecognitionResult, strokes: list[Stroke]) -> None:
         text = result.text
         if not text:
-            self._set_status("未识别到有效文字（可点击「撤回上屏」或重写）", color="#D97706")
+            self._set_status(self._t("status_no_text"), color="#D97706")
             return
 
         ok = inject_text(text, strategy=self.config.inject_strategy)
@@ -670,9 +842,12 @@ class FloatingInkWindow(QWidget):
         if len(preview) > 32:
             preview = preview[:32] + "…"
         if ok:
-            self._set_status(f"✓ 已上屏 ({result.latency_ms:.0f}ms)：{preview}", color="#059669")
+            self._set_status(
+                self._t("status_committed", ms=f"{result.latency_ms:.0f}", preview=preview),
+                color="#059669",
+            )
         else:
-            self._set_status(f"⚠ 识别完成但注入失败：{preview}", color="#DC2626")
+            self._set_status(self._t("status_inject_failed", preview=preview), color="#DC2626")
 
     def _on_recognition_failed(self, err_msg: str, strokes: list[Stroke]) -> None:
         self.surface.restore_strokes_if_empty(strokes)
@@ -688,7 +863,7 @@ class FloatingInkWindow(QWidget):
         self._last_committed_text = ""
         self.rollback_btn.setEnabled(False)
         self.surface.restore_last_submitted()
-        self._set_status(f"已撤回 {count} 个字符并还原笔迹", color="#7C3AED")
+        self._set_status(self._t("status_rolled_back", count=count), color="#7C3AED")
 
     def open_settings(self) -> None:
         self.debounce_timer.stop()
@@ -697,10 +872,18 @@ class FloatingInkWindow(QWidget):
             self.config = dlg.result_config()
             save_config(self.config)
             self._apply_config_to_ui()
-            self._set_status(f"配置已保存（模型：{self.config.model}）", color="#059669")
+            self.language_changed.emit(self.config.ui_language)
+            self._set_status(
+                self._t("status_saved", model=self.config.model or self._t("model_unset")),
+                color="#059669",
+            )
 
     def cleanup(self) -> None:
         self.save_window_state()
-        if self._hotkey_registered:
-            unregister_global_hotkey(int(self.winId()), HOTKEY_TOGGLE_ID)
-            self._hotkey_registered = False
+        hwnd = int(self.winId())
+        if self._toggle_hotkey_ok:
+            unregister_global_hotkey(hwnd, HOTKEY_TOGGLE_ID)
+            self._toggle_hotkey_ok = False
+        if self._fullscreen_hotkey_ok:
+            unregister_global_hotkey(hwnd, HOTKEY_FULLSCREEN_ID)
+            self._fullscreen_hotkey_ok = False

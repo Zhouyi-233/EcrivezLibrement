@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..config import PROVIDER_PRESETS, AppConfig, get_config_path
 from ..engines.openai_vlm import OpenAICompatibleVLMBackend
+from ..i18n import UI_LANGUAGES, tr
 
 
 class _ConnectionTestWorker(QThread):
@@ -45,94 +46,112 @@ class SettingsDialog(QDialog):
     def __init__(self, config: AppConfig, parent=None) -> None:
         super().__init__(parent)
         self._config = deepcopy(config)
+        self._lang = self._config.ui_language or "zh"
         self._worker: _ConnectionTestWorker | None = None
 
-        self.setWindowTitle(f"{APP_NAME} — 设置")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
 
         self._build_ui()
         self._populate()
+        self._apply_translations()
+
+    def _t(self, key: str, **kwargs) -> str:
+        return tr(self._lang, key, **kwargs)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setSpacing(12)
 
         # --- Engine Group ---
-        engine_box = QGroupBox("识别引擎配置（OpenAI 兼容接口：支持本地 Ollama / LM Studio 与云端 BYOK）")
-        ef = QFormLayout(engine_box)
+        self.engine_box = QGroupBox()
+        ef = QFormLayout(self.engine_box)
         ef.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
+        self.lbl_preset = QLabel()
         self.preset_combo = QComboBox()
         for name in PROVIDER_PRESETS:
             self.preset_combo.addItem(name)
         self.preset_combo.currentTextChanged.connect(self._on_preset_changed)
-        ef.addRow("快速预设：", self.preset_combo)
+        ef.addRow(self.lbl_preset, self.preset_combo)
 
+        self.lbl_base_url = QLabel()
         self.base_url_edit = QLineEdit()
-        self.base_url_edit.setPlaceholderText("例如 http://localhost:11434/v1 或 https://api.siliconflow.cn/v1")
-        ef.addRow("API Base URL：", self.base_url_edit)
+        ef.addRow(self.lbl_base_url, self.base_url_edit)
 
+        self.lbl_api_key = QLabel()
         key_row = QHBoxLayout()
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("本地 Ollama 可留空；云端 API 填自己的 Key")
-        self.toggle_key_btn = QPushButton("显示")
-        self.toggle_key_btn.setFixedWidth(56)
+        self.toggle_key_btn = QPushButton()
+        self.toggle_key_btn.setFixedWidth(58)
         self.toggle_key_btn.setCheckable(True)
         self.toggle_key_btn.toggled.connect(self._toggle_key_visibility)
         key_row.addWidget(self.api_key_edit)
         key_row.addWidget(self.toggle_key_btn)
-        ef.addRow("API Key：", key_row)
+        ef.addRow(self.lbl_api_key, key_row)
 
+        self.lbl_model = QLabel()
         self.model_edit = QLineEdit()
-        self.model_edit.setPlaceholderText("例如 qwen2.5vl:3b / gemini-2.5-flash / gpt-4o-mini")
-        ef.addRow("视觉模型名：", self.model_edit)
+        ef.addRow(self.lbl_model, self.model_edit)
 
+        self.lbl_timeout = QLabel()
         self.timeout_spin = QDoubleSpinBox()
         self.timeout_spin.setRange(5.0, 120.0)
         self.timeout_spin.setSingleStep(5.0)
-        self.timeout_spin.setSuffix(" 秒")
-        ef.addRow("请求超时：", self.timeout_spin)
+        ef.addRow(self.lbl_timeout, self.timeout_spin)
 
-        root.addWidget(engine_box)
+        root.addWidget(self.engine_box)
 
-        # --- Recognition & UX Group ---
-        ux_box = QGroupBox("书写体验与识别偏好")
-        uf = QFormLayout(ux_box)
+        # --- UI Language & Writing UX Group ---
+        self.ux_box = QGroupBox()
+        uf = QFormLayout(self.ux_box)
         uf.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
+        self.lbl_ui_lang = QLabel()
+        self.ui_lang_combo = QComboBox()
+        for code, display in UI_LANGUAGES:
+            self.ui_lang_combo.addItem(display, code)
+        self.ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
+        uf.addRow(self.lbl_ui_lang, self.ui_lang_combo)
+
+        self.lbl_languages_hint = QLabel()
         self.languages_edit = QLineEdit()
-        self.languages_edit.setPlaceholderText("简体中文、法语草体（含重音符号）、英文")
-        uf.addRow("常写语言提示：", self.languages_edit)
+        uf.addRow(self.lbl_languages_hint, self.languages_edit)
 
-        self.auto_commit_chk = QCheckBox("停笔后自动识别并上屏")
-        uf.addRow("自动提交：", self.auto_commit_chk)
+        self.lbl_auto_commit = QLabel()
+        self.auto_commit_chk = QCheckBox()
+        uf.addRow(self.lbl_auto_commit, self.auto_commit_chk)
 
+        self.lbl_debounce = QLabel()
         self.debounce_spin = QSpinBox()
         self.debounce_spin.setRange(250, 5000)
         self.debounce_spin.setSingleStep(100)
-        self.debounce_spin.setSuffix(" 毫秒")
-        uf.addRow("停笔等待时长：", self.debounce_spin)
+        uf.addRow(self.lbl_debounce, self.debounce_spin)
 
-        self.right_click_chk = QCheckBox("右键 / 笔侧键快速立即提交当前笔迹")
-        uf.addRow("笔侧键快捷：", self.right_click_chk)
+        self.lbl_right_click = QLabel()
+        self.right_click_chk = QCheckBox()
+        uf.addRow(self.lbl_right_click, self.right_click_chk)
 
-        self.context_chk = QCheckBox("向模型附带最近 30 字上下文（显著提升狂草猜词准度）")
-        uf.addRow("上下文纠错：", self.context_chk)
+        self.lbl_context = QLabel()
+        self.context_chk = QCheckBox()
+        uf.addRow(self.lbl_context, self.context_chk)
 
+        self.lbl_math_wrap = QLabel()
         self.math_wrap_combo = QComboBox()
-        self.math_wrap_combo.addItem("行内公式 ($...$)", "inline")
-        self.math_wrap_combo.addItem("独立公式块 ($$...$$)", "block")
-        self.math_wrap_combo.addItem("纯 LaTeX 代码（不加 $）", "raw")
-        uf.addRow("公式输出包裹：", self.math_wrap_combo)
+        self.math_wrap_combo.addItem("", "inline")
+        self.math_wrap_combo.addItem("", "block")
+        self.math_wrap_combo.addItem("", "raw")
+        uf.addRow(self.lbl_math_wrap, self.math_wrap_combo)
 
+        self.lbl_inject = QLabel()
         self.inject_combo = QComboBox()
-        self.inject_combo.addItem("自动（短句 Unicode 注入 / 长段剪贴板粘贴）", "auto")
-        self.inject_combo.addItem("强制 Unicode 注入（无视输入法状态，不碰剪贴板）", "unicode")
-        self.inject_combo.addItem("强制剪贴板粘贴（粘贴后自动还原原剪贴板）", "clipboard")
-        uf.addRow("Windows 上屏方式：", self.inject_combo)
+        self.inject_combo.addItem("", "auto")
+        self.inject_combo.addItem("", "unicode")
+        self.inject_combo.addItem("", "clipboard")
+        uf.addRow(self.lbl_inject, self.inject_combo)
 
+        self.lbl_opacity = QLabel()
         opacity_row = QHBoxLayout()
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(60, 100)
@@ -141,9 +160,20 @@ class SettingsDialog(QDialog):
         self.opacity_slider.valueChanged.connect(lambda v: self.opacity_label.setText(f"{v}%"))
         opacity_row.addWidget(self.opacity_slider)
         opacity_row.addWidget(self.opacity_label)
-        uf.addRow("画布不透明度：", opacity_row)
+        uf.addRow(self.lbl_opacity, opacity_row)
 
-        root.addWidget(ux_box)
+        self.lbl_fs_opacity = QLabel()
+        fs_opacity_row = QHBoxLayout()
+        self.fs_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.fs_opacity_slider.setRange(6, 65)
+        self.fs_opacity_label = QLabel("22%")
+        self.fs_opacity_label.setFixedWidth(40)
+        self.fs_opacity_slider.valueChanged.connect(lambda v: self.fs_opacity_label.setText(f"{v}%"))
+        fs_opacity_row.addWidget(self.fs_opacity_slider)
+        fs_opacity_row.addWidget(self.fs_opacity_label)
+        uf.addRow(self.lbl_fs_opacity, fs_opacity_row)
+
+        root.addWidget(self.ux_box)
 
         # --- Test status & Config Path ---
         self.status_label = QLabel("")
@@ -151,25 +181,71 @@ class SettingsDialog(QDialog):
         self.status_label.setStyleSheet("color: #374151; font-size: 12px;")
         root.addWidget(self.status_label)
 
-        path_note = QLabel(f"配置安全保存在仓库外：{get_config_path()}")
-        path_note.setStyleSheet("color: #6B7280; font-size: 11px;")
-        root.addWidget(path_note)
+        self.path_note = QLabel()
+        self.path_note.setStyleSheet("color: #6B7280; font-size: 11px;")
+        root.addWidget(self.path_note)
 
         # --- Buttons ---
         btn_row = QHBoxLayout()
-        self.test_btn = QPushButton("测试连接")
+        self.test_btn = QPushButton()
         self.test_btn.clicked.connect(self._on_test_clicked)
         btn_row.addWidget(self.test_btn)
         btn_row.addStretch()
 
-        cancel_btn = QPushButton("取消")
-        cancel_btn.clicked.connect(self.reject)
-        save_btn = QPushButton("保存配置")
-        save_btn.setDefault(True)
-        save_btn.clicked.connect(self._on_save)
-        btn_row.addWidget(cancel_btn)
-        btn_row.addWidget(save_btn)
+        self.cancel_btn = QPushButton()
+        self.cancel_btn.clicked.connect(self.reject)
+        self.save_btn = QPushButton()
+        self.save_btn.setDefault(True)
+        self.save_btn.clicked.connect(self._on_save)
+        btn_row.addWidget(self.cancel_btn)
+        btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)
+
+    def _apply_translations(self) -> None:
+        self.setWindowTitle(self._t("settings_title", app=APP_NAME))
+        self.engine_box.setTitle(self._t("group_engine"))
+        self.lbl_preset.setText(self._t("lbl_preset"))
+        self.lbl_base_url.setText(self._t("lbl_base_url"))
+        self.base_url_edit.setPlaceholderText(self._t("ph_base_url"))
+        self.lbl_api_key.setText(self._t("lbl_api_key"))
+        self.api_key_edit.setPlaceholderText(self._t("ph_api_key"))
+        self.toggle_key_btn.setText(
+            self._t("btn_hide") if self.toggle_key_btn.isChecked() else self._t("btn_show")
+        )
+        self.lbl_model.setText(self._t("lbl_model"))
+        self.model_edit.setPlaceholderText(self._t("ph_model"))
+        self.lbl_timeout.setText(self._t("lbl_timeout"))
+        self.timeout_spin.setSuffix(self._t("suffix_sec"))
+
+        self.ux_box.setTitle(self._t("group_ux"))
+        self.lbl_ui_lang.setText(self._t("lbl_ui_lang"))
+        self.lbl_languages_hint.setText(self._t("lbl_languages_hint"))
+        self.languages_edit.setPlaceholderText(self._t("ph_languages_hint"))
+        self.lbl_auto_commit.setText(self._t("lbl_auto_commit"))
+        self.auto_commit_chk.setText(self._t("chk_auto_commit"))
+        self.lbl_debounce.setText(self._t("lbl_debounce"))
+        self.debounce_spin.setSuffix(self._t("suffix_ms"))
+        self.lbl_right_click.setText(self._t("lbl_right_click"))
+        self.right_click_chk.setText(self._t("chk_right_click"))
+        self.lbl_context.setText(self._t("lbl_context"))
+        self.context_chk.setText(self._t("chk_context"))
+
+        self.lbl_math_wrap.setText(self._t("lbl_math_wrap"))
+        self.math_wrap_combo.setItemText(0, self._t("math_inline"))
+        self.math_wrap_combo.setItemText(1, self._t("math_block"))
+        self.math_wrap_combo.setItemText(2, self._t("math_raw"))
+
+        self.lbl_inject.setText(self._t("lbl_inject"))
+        self.inject_combo.setItemText(0, self._t("inject_auto"))
+        self.inject_combo.setItemText(1, self._t("inject_unicode"))
+        self.inject_combo.setItemText(2, self._t("inject_clipboard"))
+
+        self.lbl_opacity.setText(self._t("lbl_opacity"))
+        self.lbl_fs_opacity.setText(self._t("lbl_fs_opacity"))
+        self.path_note.setText(self._t("cfg_path_note", path=get_config_path()))
+        self.test_btn.setText(self._t("btn_test"))
+        self.cancel_btn.setText(self._t("btn_cancel"))
+        self.save_btn.setText(self._t("btn_save"))
 
     def _populate(self) -> None:
         idx = self.preset_combo.findText(self._config.provider_preset)
@@ -177,6 +253,12 @@ class SettingsDialog(QDialog):
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(idx)
             self.preset_combo.blockSignals(False)
+
+        lang_idx = self.ui_lang_combo.findData(self._config.ui_language)
+        if lang_idx >= 0:
+            self.ui_lang_combo.blockSignals(True)
+            self.ui_lang_combo.setCurrentIndex(lang_idx)
+            self.ui_lang_combo.blockSignals(False)
 
         self.base_url_edit.setText(self._config.api_base_url)
         self.api_key_edit.setText(self._config.api_key)
@@ -197,6 +279,12 @@ class SettingsDialog(QDialog):
             self.inject_combo.setCurrentIndex(i_idx)
 
         self.opacity_slider.setValue(int(round(self._config.canvas_opacity * 100)))
+        self.fs_opacity_slider.setValue(int(round(self._config.fullscreen_opacity * 100)))
+
+    def _on_ui_lang_changed(self) -> None:
+        code = str(self.ui_lang_combo.currentData() or "zh")
+        self._lang = code
+        self._apply_translations()
 
     def _on_preset_changed(self, name: str) -> None:
         preset = PROVIDER_PRESETS.get(name)
@@ -211,7 +299,7 @@ class SettingsDialog(QDialog):
         self.api_key_edit.setEchoMode(
             QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
         )
-        self.toggle_key_btn.setText("隐藏" if checked else "显示")
+        self.toggle_key_btn.setText(self._t("btn_hide") if checked else self._t("btn_show"))
 
     def _collect_config(self) -> AppConfig:
         cfg = deepcopy(self._config)
@@ -220,6 +308,7 @@ class SettingsDialog(QDialog):
         cfg.api_key = self.api_key_edit.text().strip()
         cfg.model = self.model_edit.text().strip()
         cfg.timeout_sec = float(self.timeout_spin.value())
+        cfg.ui_language = str(self.ui_lang_combo.currentData() or "zh")
         cfg.languages_hint = self.languages_edit.text().strip()
         cfg.auto_commit = self.auto_commit_chk.isChecked()
         cfg.debounce_ms = int(self.debounce_spin.value())
@@ -228,6 +317,7 @@ class SettingsDialog(QDialog):
         cfg.math_wrap = str(self.math_wrap_combo.currentData())
         cfg.inject_strategy = str(self.inject_combo.currentData())
         cfg.canvas_opacity = self.opacity_slider.value() / 100.0
+        cfg.fullscreen_opacity = self.fs_opacity_slider.value() / 100.0
         return cfg
 
     def _on_test_clicked(self) -> None:
@@ -235,7 +325,7 @@ class SettingsDialog(QDialog):
             return
         self.test_btn.setEnabled(False)
         self.status_label.setStyleSheet("color: #2563EB; font-size: 12px;")
-        self.status_label.setText("正在测试连接...")
+        self.status_label.setText(self._t("testing_conn"))
         self._worker = _ConnectionTestWorker(self._collect_config())
         self._worker.finished_result.connect(self._on_test_done)
         self._worker.start()

@@ -47,6 +47,7 @@ class AppConfig:
     api_base_url: str = "http://localhost:8080/v1"
     api_key: str = ""
     model: str = "qwen3.5-4b"
+    ui_language: str = "zh"  # "zh" | "fr" | "en"
     mode: str = "multilingual"  # "multilingual" | "math_latex"
     languages_hint: str = "简体中文、法语草体（含重音符号 é/è/ê/ë/à/ç/ô/ù/œ 等）、英文"
     auto_commit: bool = True
@@ -57,6 +58,7 @@ class AppConfig:
     context_enabled: bool = True
     timeout_sec: float = 20.0
     canvas_opacity: float = 0.94
+    fullscreen_opacity: float = 0.22
     canvas_width: int = 680
     canvas_height: int = 240
     canvas_x: int = -1

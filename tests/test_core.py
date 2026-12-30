@@ -15,6 +15,7 @@ from ecrivez_librement.engines.base import (
     build_prompts,
     clean_model_output,
 )
+from ecrivez_librement.i18n import tr
 from ecrivez_librement.ink.renderer import png_bytes_to_data_url, render_strokes_to_png
 from ecrivez_librement.ink.stroke import Stroke, StrokeHistory, union_bbox
 
@@ -97,10 +98,21 @@ def test_config_roundtrip(tmp_path: Path) -> None:
         api_base_url="https://example.com/v1",
         api_key="sk-test-123",
         model="qwen2.5vl:3b",
+        ui_language="fr",
+        fullscreen_opacity=0.18,
         debounce_ms=650,
     )
     save_config(cfg, cfg_file)
     loaded = load_config(cfg_file)
     assert loaded.api_base_url == "https://example.com/v1"
     assert loaded.api_key == "sk-test-123"
+    assert loaded.ui_language == "fr"
+    assert loaded.fullscreen_opacity == pytest.approx(0.18)
     assert loaded.debounce_ms == 650
+
+
+def test_trilingual_placeholders_and_i18n() -> None:
+    assert tr("zh", "placeholder_multilingual") == "自由书写"
+    assert tr("fr", "placeholder_multilingual") == "Écrivez librement"
+    assert tr("en", "placeholder_multilingual") == "Write freely"
+    assert tr("unknown", "placeholder_multilingual") == "自由书写"
