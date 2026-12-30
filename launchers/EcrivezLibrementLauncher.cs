@@ -120,12 +120,22 @@ namespace EcrivezLibrementLauncher
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = "-m ecrivez_librement",
+                    Arguments = "-m ecrivez_librement.main",
                     WorkingDirectory = baseDir,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                 };
-                Process.Start(psi);
+                Process proc = Process.Start(psi);
+                if (proc != null && proc.WaitForExit(900) && proc.ExitCode != 0)
+                {
+                    System.Windows.Forms.MessageBox.Show(
+                        "Ecrivez Librement exited immediately (code " + proc.ExitCode + ").\nPlease run: .venv\\Scripts\\python.exe -m ecrivez_librement.main",
+                        AppTitle,
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Error
+                    );
+                    return proc.ExitCode;
+                }
                 return 0;
             }
             catch (Exception ex)
