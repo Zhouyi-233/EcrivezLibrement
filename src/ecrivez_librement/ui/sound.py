@@ -110,23 +110,34 @@ def synthesize_preset_wav(preset: str) -> bytes:
             out[i] = env * (0.85 * math.sin(phase) + 0.15 * math.sin(2.0 * phase))
         return _encode_pcm16_wav(out, sr)
 
-    # Default: SOUND_DING — ultra-crisp, bright crystal-bell "叮！"
-    dur = 0.36
+    # Default: SOUND_DING — iconic M1 Garand spring-steel clip "PING!" (清脆金属弹匣叮！)
+    dur = 0.56
     n = int(sr * dur)
     out = [0.0] * n
+    # Inharmonic stamped spring-steel U-clip modes + subtle 46Hz tine-beat shimmer
     partials = (
-        (1046.50, 0.56, 8.8),   # C6 fundamental
-        (1567.98, 0.25, 13.5),  # G6 bright fifth
-        (2093.00, 0.20, 18.0),  # C7 octave sparkle
-        (2637.02, 0.11, 30.0),  # E7 crisp strike transient
-        (523.25, 0.10, 10.5),   # C5 gentle body warmth
+        (2820.0, 0.54, 5.2),   # Primary spring-steel ping (~F7)
+        (2866.0, 0.34, 6.4),   # Coupled U-clip tine beat shimmer (secret of Garand ring)
+        (4635.0, 0.34, 9.8),   # Bright metallic upper mode (~1.64x inharmonic)
+        (6190.0, 0.24, 15.0),  # Razor steel sheen (~2.19x)
+        (8420.0, 0.14, 24.0),  # Crisp metallic zing
+        (1520.0, 0.16, 42.0),  # Brief steel receiver latch body punch
     )
+    # Deterministic pseudo-random metallic micro-impulse for the 0..4ms mechanical latch "tk-"
+    seed = 0x5A17C31
     for i in range(n):
         dt = i / sr
-        attack = 0.5 * (1.0 - math.cos(math.pi * min(1.0, dt / 0.0025)))
+        # Lightning-fast 0.25ms steel strike attack (not a soft bell swell)
+        attack = min(1.0, dt / 0.00025)
         s = 0.0
         for freq, amp, decay in partials:
             s += amp * math.exp(-decay * dt) * math.sin(2.0 * math.pi * freq * dt)
+        if dt < 0.006:
+            seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+            noise = ((seed / 2147483648.0) - 1.0)
+            clack_env = math.exp(-dt / 0.0014)
+            # High-frequency steel click transient
+            s += 0.32 * clack_env * noise * math.sin(2.0 * math.pi * 5400.0 * dt)
         out[i] = attack * s
     return _encode_pcm16_wav(out, sr)
 
@@ -190,7 +201,7 @@ def _play_wav_bytes_async(wav_bytes: bytes, volume: float) -> bool:
         import winsound
 
         vol_pct = max(1, min(100, int(round(float(volume) * 100))))
-        digest = hashlib.blake2b(wav_bytes[:256], digest_size=6).hexdigest()
+        digest = hashlib.blake2b(wav_bytes, digest_size=8).hexdigest()
         _PLAY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cache_path = _PLAY_CACHE_DIR / f"{digest}_{len(wav_bytes)}_{vol_pct}.wav"
         if not cache_path.exists():
