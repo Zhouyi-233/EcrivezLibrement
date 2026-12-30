@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import APP_SLUG
@@ -41,6 +41,26 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
 }
 
 
+SCRIPT_PRESETS: list[tuple[str, str, str]] = [
+    ("zh_hans", "简体中文", "Simplified Chinese (简体中文)"),
+    ("zh_hant", "繁體中文", "Traditional Chinese (繁體中文)"),
+    (
+        "fr",
+        "Français (é è ê ë ï ç œ)",
+        "French cursive with exact diacritics (é, è, ê, ë, à, â, ç, î, ï, ô, ù, û, œ, æ)",
+    ),
+    (
+        "eo",
+        "Esperanto (ĉ ĝ ĥ ĵ ŝ ŭ)",
+        "Esperanto with exact hat/breve letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ, Ĉ, Ĝ, Ĥ, Ĵ, Ŝ, Ŭ)",
+    ),
+    ("en", "English", "English"),
+    ("ja", "日本語", "Japanese (日本語: 漢字・ひらがな・カタカナ)"),
+]
+
+DEFAULT_SCRIPTS: list[str] = ["zh_hans", "fr", "eo", "en"]
+
+
 @dataclass
 class AppConfig:
     provider_preset: str = "llama.cpp (本地 Vulkan 推荐)"
@@ -49,7 +69,8 @@ class AppConfig:
     model: str = "qwen3.5-4b"
     ui_language: str = "zh"  # "zh" | "fr" | "en"
     mode: str = "multilingual"  # "multilingual" | "math_latex"
-    languages_hint: str = "简体中文、法语草体（含重音符号 é/è/ê/ë/à/ç/ô/ù/œ 等）、英文"
+    selected_scripts: list[str] = field(default_factory=lambda: list(DEFAULT_SCRIPTS))
+    languages_hint: str = ""  # Optional custom extra script/vocabulary hint
     auto_commit: bool = True
     debounce_ms: int = 800
     right_click_submit: bool = True
@@ -59,12 +80,26 @@ class AppConfig:
     timeout_sec: float = 20.0
     canvas_opacity: float = 0.94
     fullscreen_opacity: float = 0.22
+    fullscreen_auto_hide: bool = True
+    fullscreen_click_to_place: bool = False
     canvas_width: int = 680
     canvas_height: int = 240
     canvas_x: int = -1
     canvas_y: int = -1
     ink_color: str = "#111827"
     stroke_width: float = 3.8
+
+
+def build_languages_description(cfg: AppConfig) -> str:
+    """Build a neutral, explicit script description from checked presets + custom hint."""
+    preset_map = {code: desc for code, _label, desc in SCRIPT_PRESETS}
+    parts = [preset_map[code] for code in cfg.selected_scripts if code in preset_map]
+    extra = (cfg.languages_hint or "").strip()
+    if extra:
+        parts.append(extra)
+    if not parts:
+        return "Any handwritten script faithfully transcribed without coercion"
+    return "; ".join(parts)
 
 
 def get_config_path() -> Path:
@@ -86,6 +121,12 @@ def load_config(path: Path | None = None) -> AppConfig:
             return AppConfig()
         valid_keys = {f.name for f in fields(AppConfig)}
         filtered = {k: v for k, v in raw.items() if k in valid_keys}
+        if "selected_scripts" not in filtered or not isinstance(filtered.get("selected_scripts"), list):
+            filtered["selected_scripts"] = list(DEFAULT_SCRIPTS)
+            # Clear legacy hardcoded French-only default hint so new checkboxes take over cleanly
+            old_hint = str(filtered.get("languages_hint", ""))
+            if "é/è/ê/ë/à/ç/ô/ù/œ" in old_hint:
+                filtered["languages_hint"] = ""
         return AppConfig(**filtered)
     except Exception:
         return AppConfig()

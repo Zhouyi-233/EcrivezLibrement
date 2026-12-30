@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from ecrivez_librement.config import AppConfig, load_config, save_config
+from ecrivez_librement.config import (
+    AppConfig,
+    build_languages_description,
+    load_config,
+    save_config,
+)
 from ecrivez_librement.engines.base import (
     MODE_MATH_LATEX,
     MODE_MULTILINGUAL,
@@ -73,12 +78,16 @@ def test_render_empty_strokes_raises() -> None:
 
 
 def test_prompt_and_output_cleaning_multilingual() -> None:
+    cfg = AppConfig(selected_scripts=["zh_hans", "fr", "eo"], languages_hint="")
+    desc = build_languages_description(cfg)
+    assert "Esperanto" in desc and "ĉ" in desc and "French" in desc
+
     sys_p, user_p = build_prompts(
         mode=MODE_MULTILINGUAL,
-        languages_hint="简体中文、法语草体",
+        languages_hint=desc,
         context_text="今天去买了",
     )
-    assert "diacritics" in sys_p
+    assert "Esperanto" in sys_p and "ï" in sys_p
     assert "今天去买了" in user_p
 
     raw = "<think>Looks like French and Chinese cursive.</think>\n```text\n识别结果：un café 很好喝\n```"

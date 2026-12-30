@@ -34,6 +34,7 @@ def main() -> int:
         lang=config.ui_language,
     )
     window.language_changed.connect(tray.update_language)
+    window.quit_requested.connect(_quit)
     tray.show()
     window.show()
 

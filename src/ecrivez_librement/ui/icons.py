@@ -94,3 +94,17 @@ def create_hide_icon(color: str = "#334155") -> QIcon:
     p.drawLine(QPointF(8, 16), QPointF(24, 16))
     p.end()
     return QIcon(pix)
+
+
+def create_close_icon(color: str = "#475569") -> QIcon:
+    """Draw a crisp centered X close/quit icon."""
+    size = 32
+    pix = _blank_pixmap(size)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.drawLine(QPointF(9, 9), QPointF(23, 23))
+    p.drawLine(QPointF(23, 9), QPointF(9, 23))
+    p.end()
+    return QIcon(pix)

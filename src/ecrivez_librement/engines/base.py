@@ -44,22 +44,24 @@ def build_prompts(
         return system_prompt, user_prompt
 
     system_prompt = (
-        "You are an expert multilingual handwriting recognition engine specialized in messy, wild, "
-        "expressive, and cursive handwriting (including Simplified/Traditional Chinese and French cursive "
-        "with exact diacritics such as é, è, ê, ë, à, â, ç, î, ï, ô, ù, û, œ, æ).\n"
+        "You are an exact, script-neutral multilingual handwriting transcription engine specialized in "
+        "expressive, cursive, and messy handwriting.\n"
         "Rules:\n"
         "1. Output ONLY the exact transcribed plain text. Zero explanation, zero commentary, zero markdown fences.\n"
-        "2. Preserve mixed languages faithfully in their original scripts; NEVER translate.\n"
-        "3. Use natural spelling and linguistic context to resolve messy cursive strokes accurately.\n"
+        "2. Do NOT assume a single default language; faithfully match whichever enabled script(s) appear in the ink and NEVER translate.\n"
+        "3. Pay extreme visual attention to BOTH the base letter shape AND the exact diacritic mark:\n"
+        "   - Distinguish circumflex (^), breve (˘), diaeresis/trema (¨), acute (´), grave (`), and cedilla (¸) strictly as drawn.\n"
+        "   - Distinguish ï (vertical stem 'i' + two dots) vs ë (curved 'e' + two dots) vs ü (U-shape 'u' + two dots) strictly by the drawn base letter.\n"
+        "   - NEVER coerce or 'autocorrect' Esperanto letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ) into French, German, or plain ASCII letters.\n"
         "4. If the image has no legible writing, output an empty string."
     )
-    parts = [f"Expected languages/scripts: {languages_hint or '中文、法语草体、英文'}."]
+    parts = [f"Enabled scripts/languages: {languages_hint or 'Multilingual handwriting'}."]
     cleaned_ctx = context_text.strip()
     if cleaned_ctx:
         parts.append(
-            f"Preceding text for context disambiguation ONLY (do NOT repeat it in your output): {cleaned_ctx[-30:]}"
+            f"Preceding text for disambiguation ONLY (do NOT repeat it in your output): {cleaned_ctx[-30:]}"
         )
-    parts.append("Transcribe the handwriting in the image:")
+    parts.append("Transcribe the exact characters/words drawn in the image:")
     return system_prompt, "\n".join(parts)
 
 

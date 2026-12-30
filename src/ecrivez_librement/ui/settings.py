@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -19,10 +20,11 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from .. import APP_NAME
-from ..config import PROVIDER_PRESETS, AppConfig, get_config_path
+from ..config import PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
 from ..engines.openai_vlm import OpenAICompatibleVLMBackend
 from ..i18n import UI_LANGUAGES, tr
 
@@ -115,6 +117,19 @@ class SettingsDialog(QDialog):
         self.ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
         uf.addRow(self.lbl_ui_lang, self.ui_lang_combo)
 
+        self.lbl_scripts = QLabel()
+        scripts_widget = QWidget()
+        scripts_grid = QGridLayout(scripts_widget)
+        scripts_grid.setContentsMargins(0, 2, 0, 2)
+        scripts_grid.setHorizontalSpacing(14)
+        scripts_grid.setVerticalSpacing(4)
+        self.script_checkboxes: dict[str, QCheckBox] = {}
+        for idx, (code, label, _desc) in enumerate(SCRIPT_PRESETS):
+            cb = QCheckBox(label)
+            self.script_checkboxes[code] = cb
+            scripts_grid.addWidget(cb, idx // 2, idx % 2)
+        uf.addRow(self.lbl_scripts, scripts_widget)
+
         self.lbl_languages_hint = QLabel()
         self.languages_edit = QLineEdit()
         uf.addRow(self.lbl_languages_hint, self.languages_edit)
@@ -173,6 +188,14 @@ class SettingsDialog(QDialog):
         fs_opacity_row.addWidget(self.fs_opacity_label)
         uf.addRow(self.lbl_fs_opacity, fs_opacity_row)
 
+        self.lbl_fs_auto_hide = QLabel()
+        self.fs_auto_hide_chk = QCheckBox()
+        uf.addRow(self.lbl_fs_auto_hide, self.fs_auto_hide_chk)
+
+        self.lbl_fs_click_place = QLabel()
+        self.fs_click_place_chk = QCheckBox()
+        uf.addRow(self.lbl_fs_click_place, self.fs_click_place_chk)
+
         root.addWidget(self.ux_box)
 
         # --- Test status & Config Path ---
@@ -219,6 +242,7 @@ class SettingsDialog(QDialog):
 
         self.ux_box.setTitle(self._t("group_ux"))
         self.lbl_ui_lang.setText(self._t("lbl_ui_lang"))
+        self.lbl_scripts.setText(self._t("lbl_scripts"))
         self.lbl_languages_hint.setText(self._t("lbl_languages_hint"))
         self.languages_edit.setPlaceholderText(self._t("ph_languages_hint"))
         self.lbl_auto_commit.setText(self._t("lbl_auto_commit"))
@@ -242,6 +266,10 @@ class SettingsDialog(QDialog):
 
         self.lbl_opacity.setText(self._t("lbl_opacity"))
         self.lbl_fs_opacity.setText(self._t("lbl_fs_opacity"))
+        self.lbl_fs_auto_hide.setText(self._t("lbl_fs_auto_hide"))
+        self.fs_auto_hide_chk.setText(self._t("chk_fs_auto_hide"))
+        self.lbl_fs_click_place.setText(self._t("lbl_fs_click_place"))
+        self.fs_click_place_chk.setText(self._t("chk_fs_click_place"))
         self.path_note.setText(self._t("cfg_path_note", path=get_config_path()))
         self.test_btn.setText(self._t("btn_test"))
         self.cancel_btn.setText(self._t("btn_cancel"))
@@ -264,6 +292,9 @@ class SettingsDialog(QDialog):
         self.api_key_edit.setText(self._config.api_key)
         self.model_edit.setText(self._config.model)
         self.timeout_spin.setValue(float(self._config.timeout_sec))
+        enabled = set(self._config.selected_scripts)
+        for code, cb in self.script_checkboxes.items():
+            cb.setChecked(code in enabled)
         self.languages_edit.setText(self._config.languages_hint)
         self.auto_commit_chk.setChecked(self._config.auto_commit)
         self.debounce_spin.setValue(int(self._config.debounce_ms))
@@ -280,6 +311,8 @@ class SettingsDialog(QDialog):
 
         self.opacity_slider.setValue(int(round(self._config.canvas_opacity * 100)))
         self.fs_opacity_slider.setValue(int(round(self._config.fullscreen_opacity * 100)))
+        self.fs_auto_hide_chk.setChecked(self._config.fullscreen_auto_hide)
+        self.fs_click_place_chk.setChecked(self._config.fullscreen_click_to_place)
 
     def _on_ui_lang_changed(self) -> None:
         code = str(self.ui_lang_combo.currentData() or "zh")
@@ -309,6 +342,9 @@ class SettingsDialog(QDialog):
         cfg.model = self.model_edit.text().strip()
         cfg.timeout_sec = float(self.timeout_spin.value())
         cfg.ui_language = str(self.ui_lang_combo.currentData() or "zh")
+        cfg.selected_scripts = [
+            code for code, cb in self.script_checkboxes.items() if cb.isChecked()
+        ]
         cfg.languages_hint = self.languages_edit.text().strip()
         cfg.auto_commit = self.auto_commit_chk.isChecked()
         cfg.debounce_ms = int(self.debounce_spin.value())
@@ -318,6 +354,8 @@ class SettingsDialog(QDialog):
         cfg.inject_strategy = str(self.inject_combo.currentData())
         cfg.canvas_opacity = self.opacity_slider.value() / 100.0
         cfg.fullscreen_opacity = self.fs_opacity_slider.value() / 100.0
+        cfg.fullscreen_auto_hide = self.fs_auto_hide_chk.isChecked()
+        cfg.fullscreen_click_to_place = self.fs_click_place_chk.isChecked()
         return cfg
 
     def _on_test_clicked(self) -> None:

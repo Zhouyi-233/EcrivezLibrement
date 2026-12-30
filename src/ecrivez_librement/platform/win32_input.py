@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
+import uuid
 from ctypes import wintypes
 
 IS_WINDOWS = sys.platform == "win32"
@@ -33,6 +34,14 @@ INPUT_HARDWARE = 2
 
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+
+# UI Automation ControlType IDs
+UIA_EDIT_CONTROL_TYPE = 50004
+UIA_DOCUMENT_CONTROL_TYPE = 50030
+_EDITABLE_UIA_TYPES = {UIA_EDIT_CONTROL_TYPE, UIA_DOCUMENT_CONTROL_TYPE}
+_EDITABLE_WIN32_CLASSES = ("edit", "richedit", "scintilla", "_wwg", "consolewindowclass")
 
 VK_BACK = 0x08
 VK_TAB = 0x09
@@ -91,9 +100,32 @@ if IS_WINDOWS:
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ole32 = ctypes.OleDLL("ole32")
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+        @classmethod
+        def from_str(cls, text: str) -> "GUID":
+            u = uuid.UUID(text)
+            return cls(u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+    _CLSID_CUI_AUTOMATION = GUID.from_str("{ff48dba4-60ef-4201-aa87-54103eef594e}")
+    _IID_IUI_AUTOMATION = GUID.from_str("{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
 
     user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
     user32.SendInput.restype = wintypes.UINT
+    user32.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
+    user32.SetCursorPos.restype = wintypes.BOOL
+    user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user32.GetClassNameW.restype = ctypes.c_int
 
     user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
     user32.GetWindowLongW.restype = wintypes.LONG
@@ -271,6 +303,91 @@ def inject_via_clipboard(text: str, restore_delay: float = 0.14) -> bool:
         time.sleep(restore_delay)
         _set_clipboard_text(previous)
     return ok
+
+
+def is_editable_control_at(x: int, y: int) -> tuple[bool, int]:
+    """Safely check via Windows UI Automation whether physical screen point (x, y) is an Edit/Document control.
+
+    Rejects buttons, hyperlinks, menus, tabs, and desktop panes to prevent accidental clicks.
+    Returns (is_editable, control_type_id).
+    """
+    if not IS_WINDOWS:
+        return False, 0
+
+    try:
+        ole32.CoInitialize(None)
+    except OSError:
+        pass
+
+    uia = ctypes.c_void_p()
+    elem = ctypes.c_void_p()
+    try:
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(_CLSID_CUI_AUTOMATION),
+            None,
+            1,  # CLSCTX_INPROC_SERVER
+            ctypes.byref(_IID_IUI_AUTOMATION),
+            ctypes.byref(uia),
+        )
+        if hr == 0 and uia.value:
+            vtable = ctypes.cast(
+                ctypes.cast(uia, ctypes.POINTER(ctypes.c_void_p)).contents,
+                ctypes.POINTER(ctypes.c_void_p),
+            )
+            elem_from_pt = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, wintypes.POINT, ctypes.POINTER(ctypes.c_void_p)
+            )(vtable[7])
+            if elem_from_pt(uia, wintypes.POINT(int(x), int(y)), ctypes.byref(elem)) == 0 and elem.value:
+                ev = ctypes.cast(
+                    ctypes.cast(elem, ctypes.POINTER(ctypes.c_void_p)).contents,
+                    ctypes.POINTER(ctypes.c_void_p),
+                )
+                get_ct = ctypes.WINFUNCTYPE(
+                    ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+                )(ev[21])
+                ct = ctypes.c_int(0)
+                if get_ct(elem, ctypes.byref(ct)) == 0:
+                    return (ct.value in _EDITABLE_UIA_TYPES), int(ct.value)
+    except Exception:
+        pass
+    finally:
+        for obj in (elem, uia):
+            if obj.value:
+                try:
+                    vt = ctypes.cast(
+                        ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p)).contents,
+                        ctypes.POINTER(ctypes.c_void_p),
+                    )
+                    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
+                    release(obj)
+                except Exception:
+                    pass
+
+    # Fallback: classic Win32 class name check
+    try:
+        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        if hwnd:
+            buf = ctypes.create_unicode_buffer(128)
+            if user32.GetClassNameW(hwnd, buf, 128) > 0:
+                cname = buf.value.lower()
+                if any(token in cname for token in _EDITABLE_WIN32_CLASSES):
+                    return True, UIA_EDIT_CONTROL_TYPE
+    except Exception:
+        pass
+    return False, 0
+
+
+def click_at(x: int, y: int) -> bool:
+    """Move cursor to physical screen coordinates (x, y) and perform a single left-click."""
+    if not IS_WINDOWS:
+        return False
+    if not user32.SetCursorPos(int(x), int(y)):
+        return False
+    events = [
+        INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)),
+        INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP)),
+    ]
+    return _send_inputs(events)
 
 
 def inject_text(text: str, strategy: str = "auto") -> bool:

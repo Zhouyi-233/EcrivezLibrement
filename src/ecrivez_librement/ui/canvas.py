@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME
-from ..config import AppConfig, save_config
+from ..config import AppConfig, build_languages_description, save_config
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL, RecognitionResult
 from ..engines.openai_vlm import OpenAICompatibleVLMBackend
 from ..i18n import tr
@@ -36,12 +36,14 @@ from ..platform.win32_input import (
     WM_HOTKEY,
     WM_MOUSEACTIVATE,
     apply_no_activate,
+    click_at,
     inject_text,
+    is_editable_control_at,
     register_global_hotkey,
     send_backspaces,
     unregister_global_hotkey,
 )
-from .icons import create_fullscreen_icon, create_gear_icon, create_hide_icon
+from .icons import create_close_icon, create_fullscreen_icon, create_gear_icon, create_hide_icon
 from .settings import SettingsDialog
 
 if IS_WINDOWS:
@@ -52,7 +54,7 @@ HOTKEY_FULLSCREEN_ID = 1002
 
 
 class _RecognizeWorker(QThread):
-    succeeded = Signal(object, object)  # (RecognitionResult, list[Stroke])
+    succeeded = Signal(object, object, bool, object)  # (result, strokes, was_fullscreen, origin_phys)
     failed = Signal(str, object)  # (error_msg, list[Stroke])
 
     def __init__(
@@ -61,12 +63,16 @@ class _RecognizeWorker(QThread):
         strokes: list[Stroke],
         mode: str,
         context_text: str,
+        was_fullscreen: bool = False,
+        origin_phys: tuple[int, int] | None = None,
     ) -> None:
         super().__init__()
         self._config = deepcopy(config)
         self._strokes = strokes
         self._mode = mode
         self._context_text = context_text
+        self._was_fullscreen = was_fullscreen
+        self._origin_phys = origin_phys
 
     def run(self) -> None:
         try:
@@ -78,11 +84,11 @@ class _RecognizeWorker(QThread):
             result = backend.recognize(
                 image_png=png_bytes,
                 mode=self._mode,
-                languages_hint=self._config.languages_hint,
+                languages_hint=build_languages_description(self._config),
                 context_text=self._context_text,
                 math_wrap=self._config.math_wrap,
             )
-            self.succeeded.emit(result, self._strokes)
+            self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._origin_phys)
         except Exception as exc:
             self.failed.emit(str(exc), self._strokes)
 
@@ -296,6 +302,7 @@ class FloatingInkWindow(QWidget):
     """Frameless, always-on-top, non-activating floating ink pad (compact & fullscreen)."""
 
     language_changed = Signal(str)
+    quit_requested = Signal()
 
     def __init__(self, config: AppConfig) -> None:
         super().__init__(None)
@@ -306,6 +313,7 @@ class FloatingInkWindow(QWidget):
         self._resize_start_size = None
 
         self._is_fullscreen = False
+        self._fullscreen_from_hidden = False
         self._saved_normal_geometry: QRect | None = None
 
         self._active_workers: list[_RecognizeWorker] = []
@@ -401,6 +409,27 @@ class FloatingInkWindow(QWidget):
         self.hide_btn = self._make_icon_btn(create_hide_icon(), "")
         self.hide_btn.clicked.connect(self.hide)
         top.addWidget(self.hide_btn)
+
+        self.close_btn = self._make_icon_btn(create_close_icon(), "")
+        self.close_btn.setStyleSheet(
+            """
+            QPushButton {
+                background-color: rgba(241, 245, 249, 230);
+                border: 1px solid rgba(203, 213, 225, 220);
+                border-radius: 6px;
+                padding: 0px;
+            }
+            QPushButton:hover {
+                background-color: #FEE2E2;
+                border-color: #FCA5A5;
+            }
+            QPushButton:pressed {
+                background-color: #FECACA;
+            }
+            """
+        )
+        self.close_btn.clicked.connect(self.quit_requested.emit)
+        top.addWidget(self.close_btn)
 
         card_layout.addWidget(self.toolbar_container)
 
@@ -563,6 +592,7 @@ class FloatingInkWindow(QWidget):
         )
         self.settings_btn.setToolTip(self._t("tip_settings"))
         self.hide_btn.setToolTip(self._t("tip_hide"))
+        self.close_btn.setToolTip(self._t("tip_quit"))
 
     def _apply_config_to_ui(self) -> None:
         self.surface.config = self.config
@@ -614,43 +644,59 @@ class FloatingInkWindow(QWidget):
         self.status_label.setText(text)
 
     # --- Fullscreen free-writing mode ---
-    def toggle_fullscreen(self) -> None:
+    def _enter_fullscreen(self, from_hidden: bool = False) -> None:
+        self._fullscreen_from_hidden = from_hidden
+        if not from_hidden and not self._is_fullscreen:
+            self._saved_normal_geometry = self.geometry()
+        elif self._saved_normal_geometry is None:
+            self._saved_normal_geometry = self.geometry()
+        self._is_fullscreen = True
+        self.surface.is_fullscreen = True
+        self.outer_layout.setContentsMargins(0, 0, 0, 0)
+        self.resize_grip.setVisible(False)
+        self.drag_handle.setCursor(Qt.CursorShape.ArrowCursor)
+        self.fullscreen_btn.setIcon(create_fullscreen_icon(active=True, color="#0284C7"))
+        self.fullscreen_btn.setToolTip(self._t("tip_fullscreen_exit"))
+
+        screen = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(screen.availableGeometry())
+        self._update_card_style(busy=self._pending_jobs > 0)
         if not self.isVisible():
             self.show()
-        if not self._is_fullscreen:
-            self._saved_normal_geometry = self.geometry()
-            self._is_fullscreen = True
-            self.surface.is_fullscreen = True
-            self.outer_layout.setContentsMargins(0, 0, 0, 0)
-            self.resize_grip.setVisible(False)
-            self.drag_handle.setCursor(Qt.CursorShape.ArrowCursor)
-            self.fullscreen_btn.setIcon(create_fullscreen_icon(active=True, color="#0284C7"))
-            self.fullscreen_btn.setToolTip(self._t("tip_fullscreen_exit"))
+        apply_no_activate(int(self.winId()))
+        self.surface.update()
+        self._set_status(self._t("status_fullscreen_on"), color="#0284C7")
 
-            screen = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
-            if screen is not None:
-                self.setGeometry(screen.availableGeometry())
-            self._update_card_style(busy=self._pending_jobs > 0)
-            apply_no_activate(int(self.winId()))
-            self.surface.update()
-            self._set_status(self._t("status_fullscreen_on"), color="#0284C7")
+    def _exit_fullscreen(self, hide_window: bool = False) -> None:
+        self._is_fullscreen = False
+        self._fullscreen_from_hidden = False
+        self.surface.is_fullscreen = False
+        self.outer_layout.setContentsMargins(6, 6, 6, 6)
+        self.resize_grip.setVisible(True)
+        self.drag_handle.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.fullscreen_btn.setIcon(create_fullscreen_icon(active=False))
+        self.fullscreen_btn.setToolTip(self._t("tip_fullscreen_enter"))
+
+        if hide_window:
+            self.hide()
+        if self._saved_normal_geometry is not None:
+            self.setGeometry(self._saved_normal_geometry)
         else:
-            self._is_fullscreen = False
-            self.surface.is_fullscreen = False
-            self.outer_layout.setContentsMargins(6, 6, 6, 6)
-            self.resize_grip.setVisible(True)
-            self.drag_handle.setCursor(Qt.CursorShape.SizeAllCursor)
-            self.fullscreen_btn.setIcon(create_fullscreen_icon(active=False))
-            self.fullscreen_btn.setToolTip(self._t("tip_fullscreen_enter"))
-
-            if self._saved_normal_geometry is not None:
-                self.setGeometry(self._saved_normal_geometry)
-            else:
-                self._restore_geometry()
-            self._update_card_style(busy=self._pending_jobs > 0)
+            self._restore_geometry()
+        self._update_card_style(busy=self._pending_jobs > 0)
+        if not hide_window:
             apply_no_activate(int(self.winId()))
             self.surface.update()
             self._set_status(self._t("status_fullscreen_off"), color="#64748B")
+
+    def toggle_fullscreen(self) -> None:
+        if not self.isVisible():
+            self._enter_fullscreen(from_hidden=True)
+        elif not self._is_fullscreen:
+            self._enter_fullscreen(from_hidden=False)
+        else:
+            self._exit_fullscreen(hide_window=self._fullscreen_from_hidden)
 
     # --- Win32 non-activating + global hotkeys ---
     def showEvent(self, event) -> None:
@@ -793,14 +839,32 @@ class FloatingInkWindow(QWidget):
             return ""
         return "".join(self._context_buffer)
 
+    def _stroke_origin_physical(self, strokes: list[Stroke]) -> tuple[int, int] | None:
+        """Convert first stroke start point from surface coords to physical Win32 screen pixels."""
+        for stroke in strokes:
+            if stroke.points:
+                p0 = stroke.points[0]
+                global_pt = self.surface.mapToGlobal(QPoint(int(round(p0.x)), int(round(p0.y))))
+                screen = QApplication.screenAt(global_pt) or QApplication.primaryScreen()
+                if screen is None:
+                    return (global_pt.x(), global_pt.y())
+                dpr = screen.devicePixelRatio()
+                origin = screen.geometry().topLeft()
+                phys_x = int(round(origin.x() + (global_pt.x() - origin.x()) * dpr))
+                phys_y = int(round(origin.y() + (global_pt.y() - origin.y()) * dpr))
+                return (phys_x, phys_y)
+        return None
+
     def trigger_recognition(self) -> None:
         self.debounce_timer.stop()
         if not self.surface.has_ink():
             return
 
+        was_fullscreen = self._is_fullscreen
         snapshot = self.surface.snapshot_and_clear()
         if not snapshot:
             return
+        origin_phys = self._stroke_origin_physical(snapshot) if was_fullscreen else None
 
         self._pending_jobs += 1
         self._update_card_style(busy=True)
@@ -812,6 +876,8 @@ class FloatingInkWindow(QWidget):
             strokes=snapshot,
             mode=self.config.mode,
             context_text=self._current_context(),
+            was_fullscreen=was_fullscreen,
+            origin_phys=origin_phys,
         )
         worker.succeeded.connect(self._on_recognition_succeeded)
         worker.failed.connect(self._on_recognition_failed)
@@ -825,13 +891,46 @@ class FloatingInkWindow(QWidget):
         self._pending_jobs = max(0, self._pending_jobs - 1)
         self._update_card_style(busy=self._pending_jobs > 0)
 
-    def _on_recognition_succeeded(self, result: RecognitionResult, strokes: list[Stroke]) -> None:
+    def _on_recognition_succeeded(
+        self,
+        result: RecognitionResult,
+        strokes: list[Stroke],
+        was_fullscreen: bool,
+        origin_phys: tuple[int, int] | None,
+    ) -> None:
         text = result.text
         if not text:
             self._set_status(self._t("status_no_text"), color="#D97706")
             return
 
-        ok = inject_text(text, strategy=self.config.inject_strategy)
+        click_skipped = False
+        if was_fullscreen and self._is_fullscreen:
+            if self.config.fullscreen_click_to_place and origin_phys is not None:
+                # Hide overlay first so hit-test and optional click reach the underlying window
+                self.hide()
+                QApplication.processEvents()
+                time.sleep(0.035)
+                editable, _ct = is_editable_control_at(origin_phys[0], origin_phys[1])
+                if editable:
+                    click_at(origin_phys[0], origin_phys[1])
+                    time.sleep(0.05)
+                else:
+                    click_skipped = True
+                ok = inject_text(text, strategy=self.config.inject_strategy)
+                if self.config.fullscreen_auto_hide:
+                    self._exit_fullscreen(hide_window=True)
+                else:
+                    self.show()
+                    apply_no_activate(int(self.winId()))
+            else:
+                if self.config.fullscreen_auto_hide:
+                    self._exit_fullscreen(hide_window=True)
+                    QApplication.processEvents()
+                    time.sleep(0.025)
+                ok = inject_text(text, strategy=self.config.inject_strategy)
+        else:
+            ok = inject_text(text, strategy=self.config.inject_strategy)
+
         self._last_committed_text = text
         self._last_commit_ts = time.monotonic()
         for ch in text:
@@ -842,8 +941,9 @@ class FloatingInkWindow(QWidget):
         if len(preview) > 32:
             preview = preview[:32] + "…"
         if ok:
+            status_key = "status_committed_skipped_click" if click_skipped else "status_committed"
             self._set_status(
-                self._t("status_committed", ms=f"{result.latency_ms:.0f}", preview=preview),
+                self._t(status_key, ms=f"{result.latency_ms:.0f}", preview=preview),
                 color="#059669",
             )
         else:

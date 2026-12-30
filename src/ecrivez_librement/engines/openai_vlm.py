@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..config import AppConfig
+from ..config import AppConfig, build_languages_description
 from ..ink.renderer import png_bytes_to_data_url
 from .base import (
     MODE_MULTILINGUAL,
@@ -63,7 +63,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         url = self._endpoint("/chat/completions")
         system_prompt, user_prompt = build_prompts(
             mode=mode,
-            languages_hint=languages_hint or self.config.languages_hint,
+            languages_hint=languages_hint or build_languages_description(self.config),
             context_text=context_text,
         )
         data_url = png_bytes_to_data_url(image_png)
