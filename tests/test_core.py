@@ -160,6 +160,20 @@ def test_scribble_to_erase_detection_and_atomic_undo() -> None:
     assert not is_scribble_stroke(cursive_m)
     assert detect_scribble_erase(cursive_m, hist.strokes) == []
 
+    # Connected French cursive 'jour' following 'bon' (many Y oscillations, j-tail grazing s1/s2)
+    # Must NEVER trigger scribble-to-erase!
+    cursive_jour = Stroke()
+    jour_pts = [
+        # j stem down + bottom loop grazing x=155, then up into o-u-r moving rightward
+        (170, 95), (168, 155), (155, 158), (158, 130), (185, 102),
+        (195, 95), (188, 118), (206, 118), (205, 96), (218, 118),
+        (228, 96), (232, 118), (245, 96), (250, 118), (265, 95), (275, 118), (290, 112),
+    ]
+    for i, (x, y) in enumerate(jour_pts):
+        cursive_jour.add_point(float(x), float(y), i * 0.02)
+    assert not is_scribble_stroke(cursive_jour)
+    assert detect_scribble_erase(cursive_jour, hist.strokes) == []
+
     # Deliberate back-and-forth horizontal scribble over s1 & s2 (6 passes, 5 reversals)
     scribble = Stroke()
     zig = [

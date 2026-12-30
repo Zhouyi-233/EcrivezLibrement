@@ -39,16 +39,35 @@ def _path_length(pts: list[tuple[float, float]]) -> float:
     return total
 
 
-def _axis_reversals(pts: list[tuple[float, float]], ux: float, uy: float, min_sweep: float = 12.0) -> int:
-    """Count substantial back-and-forth direction reversals projected onto unit axis (ux, uy)."""
+def _axis_stats(
+    pts: list[tuple[float, float]],
+    ux: float,
+    uy: float,
+) -> tuple[int, float, float, float]:
+    """Return (reversals, u_span, v_span, v_net_drift) along scrub axis u and perpendicular axis v."""
     if len(pts) < 4:
-        return 0
-    projs = [x * ux + y * uy for x, y in pts]
+        return 0, 0.0, 0.0, 0.0
+
+    vx, vy = -uy, ux
+    u_projs = [x * ux + y * uy for x, y in pts]
+    v_projs = [x * vx + y * vy for x, y in pts]
+
+    u_span = max(u_projs) - min(u_projs)
+    v_span = max(v_projs) - min(v_projs)
+    v_net = abs(v_projs[-1] - v_projs[0])
+
+    if u_span < 18.0:
+        return 0, u_span, v_span, v_net
+
+    # Each back-and-forth scrub pass must cover a substantial share of the scrub span
+    # (filters out tiny cursive loops like 'o', 'u', 'e', 'j' inside a wide word)
+    min_sweep = max(14.0, 0.30 * u_span)
+
     reversals = 0
     direction = 0  # +1 increasing, -1 decreasing
-    extreme = projs[0]
+    extreme = u_projs[0]
 
-    for val in projs[1:]:
+    for val in u_projs[1:]:
         delta = val - extreme
         if direction == 0:
             if abs(delta) >= min_sweep:
@@ -68,15 +87,15 @@ def _axis_reversals(pts: list[tuple[float, float]], ux: float, uy: float, min_sw
                 reversals += 1
                 direction = 1
                 extreme = val
-    return reversals
+    return reversals, u_span, v_span, v_net
 
 
 def is_scribble_stroke(stroke: Stroke) -> bool:
     """Return True if a single stroke looks like a deliberate back-and-forth erase scribble.
 
-    Calibrated to reject normal French cursive ('m', 'w', 'e', 's') and Chinese strokes
-    ('之', '马', '乃', '弓') while reliably firing on >=4 zig-zag reversals (>=5 passes)
-    with high path-density over a compact region.
+    Calibrated to reject connected French cursive words ('jour', 'bonjour', 'minimum')
+    and Chinese strokes ('之', '马', '乃', '弓') while reliably firing on deliberate
+    horizontal/vertical/diagonal back-and-forth scrubbing over the same region.
     """
     pts = _simplify_points(stroke)
     if len(pts) < 6:
@@ -95,12 +114,23 @@ def is_scribble_stroke(stroke: Stroke) -> bool:
     if length < 110.0:
         return False
 
-    # Compact scrub density: a back-and-forth scribble packs >=3x its major span in path length
-    if length / major_span < 3.0:
+    # Compact scrub density against bounding-box diagonal
+    diag = math.hypot(w, h)
+    if length / max(1.0, diag) < 2.8:
         return False
 
-    max_rev = max(_axis_reversals(pts, ux, uy, min_sweep=12.0) for ux, uy in _AXES)
-    return max_rev >= 4
+    # A true scribble reverses >=4 times (>=5 passes) along an axis WITHOUT marching
+    # monotonically sideways along the perpendicular axis (which happens in cursive 'jour'/'minimum')
+    for ux, uy in _AXES:
+        revs, u_span, v_span, v_net = _axis_stats(pts, ux, uy)
+        if revs < 4:
+            continue
+        # Reject cursive writing progressing steadily along perpendicular axis (e.g. left-to-right)
+        if v_span > 1.25 * u_span and v_net > 0.50 * v_span:
+            continue
+        return True
+
+    return False
 
 
 def _boxes_overlap(
@@ -239,4 +269,28 @@ def detect_scribble_erase(
         return []
     if not is_scribble_stroke(candidate):
         return []
-    return find_intersected_stroke_indices(candidate, existing, hit_radius=hit_radius)
+    hits = find_intersected_stroke_indices(candidate, existing, hit_radius=hit_radius)
+    if not hits:
+        return []
+
+    # Crucial cursive guard: a real scribble-to-erase stays predominantly OVER the ink it
+    # is erasing (>=45% of its points inside the hit strokes' padded union bbox).
+    # Connected cursive continuations like 'bon' + 'jour' (where only 'j' grazes 'n')
+    # spend most of their path in empty space to the right and are rejected here.
+    hit_boxes = [b for i in hits if (b := existing[i].bbox()) is not None]
+    if not hit_boxes:
+        return []
+    pad = max(16.0, hit_radius * 1.4)
+    ux0 = min(b[0] for b in hit_boxes) - pad
+    uy0 = min(b[1] for b in hit_boxes) - pad
+    ux1 = max(b[2] for b in hit_boxes) + pad
+    uy1 = max(b[3] for b in hit_boxes) + pad
+
+    c_pts = _simplify_points(candidate, min_step=5.5)
+    if not c_pts:
+        return []
+    inside = sum(1 for x, y in c_pts if ux0 <= x <= ux1 and uy0 <= y <= uy1)
+    if inside / len(c_pts) < 0.45:
+        return []
+
+    return hits
