@@ -52,7 +52,7 @@ from ..platform.win32_input import (
 )
 from .icons import create_close_icon, create_fullscreen_icon, create_gear_icon, create_hide_icon
 from .settings import SettingsDialog
-from .sound import play_commit_sound
+from .sound import play_commit_sound, warm_up_sound
 
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -368,6 +368,7 @@ class FloatingInkWindow(QWidget):
         self._build_ui()
         self._restore_geometry()
         self._apply_config_to_ui()
+        warm_up_sound(self.config)
 
     def _active_lang(self) -> str:
         return self._ui_lang_override or self.config.ui_language or "zh"
