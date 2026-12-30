@@ -1,0 +1,287 @@
+"""Windows Win32 helpers: non-activating overlay & IME-independent text injection."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+from ctypes import wintypes
+
+IS_WINDOWS = sys.platform == "win32"
+
+# Window styles
+GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+
+# Window messages
+WM_MOUSEACTIVATE = 0x0021
+MA_NOACTIVATE = 3
+WM_HOTKEY = 0x0312
+
+# Hotkey modifiers
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_NOREPEAT = 0x4000
+
+# SendInput constants
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+INPUT_HARDWARE = 2
+
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+
+VK_BACK = 0x08
+VK_TAB = 0x09
+VK_RETURN = 0x0D
+VK_CONTROL = 0x11
+VK_SPACE = 0x20
+VK_V = 0x56
+
+# Clipboard constants
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+
+if IS_WINDOWS:
+    ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("mi", MOUSEINPUT),
+            ("ki", KEYBDINPUT),
+            ("hi", HARDWAREINPUT),
+        ]
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("_union",)
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("_union", _INPUT_UNION),
+        ]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+    user32.SendInput.restype = wintypes.UINT
+
+    user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.LONG)
+    user32.SetWindowLongW.restype = wintypes.LONG
+
+    user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.UnregisterHotKey.restype = wintypes.BOOL
+
+    user32.OpenClipboard.argtypes = (wintypes.HWND,)
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = ()
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = ()
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = (wintypes.UINT,)
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = (wintypes.HGLOBAL,)
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+
+def apply_no_activate(hwnd: int) -> bool:
+    """Attach WS_EX_NOACTIVATE | WS_EX_TOPMOST so the canvas never steals focus."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    new_style = ex_style | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+    return True
+
+
+def register_global_hotkey(hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+    if not IS_WINDOWS or not hwnd:
+        return False
+    return bool(user32.RegisterHotKey(hwnd, hotkey_id, modifiers, vk))
+
+
+def unregister_global_hotkey(hwnd: int, hotkey_id: int) -> None:
+    if not IS_WINDOWS or not hwnd:
+        return
+    user32.UnregisterHotKey(hwnd, hotkey_id)
+
+
+def _send_inputs(items: list["INPUT"]) -> bool:
+    if not IS_WINDOWS or not items:
+        return False
+    arr = (INPUT * len(items))(*items)
+    sent = user32.SendInput(len(items), arr, ctypes.sizeof(INPUT))
+    return sent == len(items)
+
+
+def _vk_pair(vk: int) -> list["INPUT"]:
+    return [
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0)),
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP)),
+    ]
+
+
+def _unicode_code_unit_pair(code_unit: int) -> list["INPUT"]:
+    return [
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=KEYEVENTF_UNICODE)),
+        INPUT(
+            type=INPUT_KEYBOARD,
+            ki=KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+        ),
+    ]
+
+
+def send_backspaces(count: int) -> bool:
+    """Send `count` Backspace key presses to undo a recent commit."""
+    if not IS_WINDOWS or count <= 0:
+        return False
+    events: list[INPUT] = []
+    for _ in range(count):
+        events.extend(_vk_pair(VK_BACK))
+    return _send_inputs(events)
+
+
+def inject_via_unicode(text: str) -> bool:
+    """Inject arbitrary Unicode text directly via SendInput (bypasses active IME)."""
+    if not IS_WINDOWS or not text:
+        return False
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    events: list[INPUT] = []
+    for ch in normalized:
+        if ch == "\n":
+            events.extend(_vk_pair(VK_RETURN))
+        elif ch == "\t":
+            events.extend(_vk_pair(VK_TAB))
+        else:
+            raw = ch.encode("utf-16-le")
+            for idx in range(0, len(raw), 2):
+                code_unit = int.from_bytes(raw[idx : idx + 2], "little")
+                events.extend(_unicode_code_unit_pair(code_unit))
+    return _send_inputs(events)
+
+
+def _open_clipboard_retry(retries: int = 8, delay: float = 0.015) -> bool:
+    for _ in range(retries):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(delay)
+    return False
+
+
+def _get_clipboard_text() -> str | None:
+    if not IS_WINDOWS or not _open_clipboard_retry():
+        return None
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return None
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def _set_clipboard_text(text: str) -> bool:
+    if not IS_WINDOWS or not _open_clipboard_retry():
+        return False
+    try:
+        user32.EmptyClipboard()
+        encoded = (text + "\x00").encode("utf-16-le")
+        hglobal = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+        if not hglobal:
+            return False
+        ptr = kernel32.GlobalLock(hglobal)
+        if not ptr:
+            kernel32.GlobalFree(hglobal)
+            return False
+        try:
+            ctypes.memmove(ptr, encoded, len(encoded))
+        finally:
+            kernel32.GlobalUnlock(hglobal)
+        if not user32.SetClipboardData(CF_UNICODETEXT, hglobal):
+            kernel32.GlobalFree(hglobal)
+            return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def inject_via_clipboard(text: str, restore_delay: float = 0.14) -> bool:
+    """Fallback injection: backup clipboard -> Ctrl+V -> restore previous text."""
+    if not IS_WINDOWS or not text:
+        return False
+    previous = _get_clipboard_text()
+    if not _set_clipboard_text(text):
+        return False
+    events = [
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=VK_CONTROL, wScan=0, dwFlags=0)),
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=VK_V, wScan=0, dwFlags=0)),
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=VK_V, wScan=0, dwFlags=KEYEVENTF_KEYUP)),
+        INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=VK_CONTROL, wScan=0, dwFlags=KEYEVENTF_KEYUP)),
+    ]
+    ok = _send_inputs(events)
+    if previous is not None:
+        time.sleep(restore_delay)
+        _set_clipboard_text(previous)
+    return ok
+
+
+def inject_text(text: str, strategy: str = "auto") -> bool:
+    """Inject text into the currently focused Windows control."""
+    if not text:
+        return False
+    if strategy == "clipboard":
+        return inject_via_clipboard(text)
+    if strategy == "unicode":
+        return inject_via_unicode(text)
+    # "auto": SendInput Unicode for short/medium lines; clipboard for long blocks
+    if len(text) > 45 or text.count("\n") >= 2:
+        if inject_via_clipboard(text):
+            return True
+    return inject_via_unicode(text)

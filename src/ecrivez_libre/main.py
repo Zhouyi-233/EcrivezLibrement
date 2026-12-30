@@ -1,0 +1,41 @@
+"""Application entry point for Écrivez Libre."""
+
+from __future__ import annotations
+
+import sys
+
+from PySide6.QtWidgets import QApplication
+
+from . import APP_NAME
+from .config import load_config
+from .ui.canvas import FloatingInkWindow
+from .ui.tray import AppTrayIcon, create_app_icon
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setWindowIcon(create_app_icon())
+    app.setQuitOnLastWindowClosed(False)
+
+    config = load_config()
+    window = FloatingInkWindow(config)
+
+    def _quit() -> None:
+        window.cleanup()
+        tray.hide()
+        app.quit()
+
+    tray = AppTrayIcon(
+        on_toggle=window.toggle_visibility,
+        on_settings=window.open_settings,
+        on_quit=_quit,
+    )
+    tray.show()
+    window.show()
+
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

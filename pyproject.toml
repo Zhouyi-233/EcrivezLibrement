@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ecrivez-libre"
+version = "0.1.0"
+description = "Open-source Windows floating AI handwriting input bridge for multilingual cursive, messy handwriting, and LaTeX math."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.7.0",
+    "httpx>=0.27.0",
+    "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+ocr = [
+    "rapidocr-onnxruntime>=1.3.0",
+]
+
+[project.scripts]
+ecrivez-libre = "ecrivez_libre.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
