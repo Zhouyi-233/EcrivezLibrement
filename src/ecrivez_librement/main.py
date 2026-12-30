@@ -8,18 +8,24 @@ from PySide6.QtWidgets import QApplication
 
 from . import APP_NAME
 from .config import load_config
+from .platform.win32_input import set_app_user_model_id
 from .ui.canvas import FloatingInkWindow
 from .ui.tray import AppTrayIcon, create_app_icon
 
 
 def main() -> int:
+    # Must be called before QApplication so Windows taskbar uses our custom icon instead of pythonw.exe
+    set_app_user_model_id()
+
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setWindowIcon(create_app_icon())
+    app_icon = create_app_icon()
+    app.setWindowIcon(app_icon)
     app.setQuitOnLastWindowClosed(False)
 
     config = load_config()
     window = FloatingInkWindow(config)
+    window.setWindowIcon(app_icon)
 
     def _quit() -> None:
         window.cleanup()

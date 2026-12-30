@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
@@ -10,9 +12,18 @@ from .. import APP_NAME
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
 from ..i18n import tr
 
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
 
 def create_app_icon() -> QIcon:
-    """Draw a minimalist fountain-nib badge icon (no external asset files needed)."""
+    """Load bespoke multi-resolution app icon (synced with taskbar & exe), with vector fallback."""
+    for filename in ("app_icon.ico", "app_icon.png"):
+        icon_path = _ASSETS_DIR / filename
+        if icon_path.exists():
+            icon = QIcon(str(icon_path))
+            if not icon.isNull():
+                return icon
+
     size = 64
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)

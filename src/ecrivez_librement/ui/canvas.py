@@ -37,14 +37,17 @@ from ..platform.win32_input import (
     WM_HOTKEY,
     WM_MOUSEACTIVATE,
     apply_no_activate,
+    clear_instance_hwnd,
     click_at,
     find_editable_control_point,
     inject_text,
     minimize_no_activate,
     register_global_hotkey,
+    register_toggle_window_message,
     restore_no_activate,
     send_backspaces,
     unregister_global_hotkey,
+    write_instance_hwnd,
 )
 from .icons import create_close_icon, create_fullscreen_icon, create_gear_icon, create_hide_icon
 from .settings import SettingsDialog
@@ -328,6 +331,7 @@ class FloatingInkWindow(QWidget):
         self._last_commit_ts = 0.0
         self._toggle_hotkey_ok = False
         self._fullscreen_hotkey_ok = False
+        self._toggle_msg_id = register_toggle_window_message()
 
         self.setWindowTitle(APP_NAME)
         self.setWindowFlags(
@@ -712,6 +716,7 @@ class FloatingInkWindow(QWidget):
         super().showEvent(event)
         hwnd = int(self.winId())
         apply_no_activate(hwnd)
+        write_instance_hwnd(hwnd)
         if not self._toggle_hotkey_ok:
             self._toggle_hotkey_ok = register_global_hotkey(
                 hwnd, HOTKEY_TOGGLE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE
@@ -727,6 +732,9 @@ class FloatingInkWindow(QWidget):
                 msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
                 if msg.message == WM_MOUSEACTIVATE:
                     return True, MA_NOACTIVATE
+                if self._toggle_msg_id and msg.message == self._toggle_msg_id:
+                    self.toggle_visibility()
+                    return True, 0
                 if msg.message == WM_HOTKEY:
                     if msg.wParam == HOTKEY_TOGGLE_ID:
                         self.toggle_visibility()
@@ -1073,6 +1081,7 @@ class FloatingInkWindow(QWidget):
 
     def cleanup(self) -> None:
         self.save_window_state()
+        clear_instance_hwnd()
         hwnd = int(self.winId())
         if self._toggle_hotkey_ok:
             unregister_global_hotkey(hwnd, HOTKEY_TOGGLE_ID)

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import time
 import uuid
 from ctypes import wintypes
+from pathlib import Path
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -121,6 +123,7 @@ if IS_WINDOWS:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     ole32 = ctypes.OleDLL("ole32")
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
     class GUID(ctypes.Structure):
         _fields_ = [
@@ -153,6 +156,10 @@ if IS_WINDOWS:
     user32.SetWindowLongW.restype = wintypes.LONG
     user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
     user32.ShowWindow.restype = wintypes.BOOL
+    user32.RegisterWindowMessageW.argtypes = (wintypes.LPCWSTR,)
+    user32.RegisterWindowMessageW.restype = wintypes.UINT
+    shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = (wintypes.LPCWSTR,)
+    shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
 
     user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
     user32.RegisterHotKey.restype = wintypes.BOOL
@@ -178,6 +185,56 @@ if IS_WINDOWS:
     kernel32.GlobalUnlock.restype = wintypes.BOOL
     kernel32.GlobalFree.argtypes = (wintypes.HGLOBAL,)
     kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+
+TOGGLE_WINDOW_MESSAGE_NAME = "EcrivezLibrement_ToggleWindow_v1"
+APP_USER_MODEL_ID = "EcrivezLibrement.App.1"
+
+
+def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """Bind a dedicated Windows AppUserModelID so the taskbar uses our custom icon instead of pythonw.exe."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        return shell32.SetCurrentProcessExplicitAppUserModelID(app_id) == 0
+    except Exception:
+        return False
+
+
+def register_toggle_window_message() -> int:
+    """Register the shared Win32 message used by EcrivezLibrement.exe to toggle an existing instance."""
+    if not IS_WINDOWS:
+        return 0
+    try:
+        return int(user32.RegisterWindowMessageW(TOGGLE_WINDOW_MESSAGE_NAME))
+    except Exception:
+        return 0
+
+
+def get_instance_hwnd_path() -> Path:
+    appdata = os.environ.get("APPDATA")
+    base = Path(appdata) if appdata else (Path.home() / ".config")
+    return base / "EcrivezLibrement" / "instance.hwnd"
+
+
+def write_instance_hwnd(hwnd: int) -> None:
+    if not hwnd:
+        return
+    try:
+        p = get_instance_hwnd_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(int(hwnd)), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def clear_instance_hwnd() -> None:
+    try:
+        p = get_instance_hwnd_path()
+        if p.exists():
+            p.unlink()
+    except Exception:
+        pass
 
 
 def apply_no_activate(hwnd: int) -> bool:

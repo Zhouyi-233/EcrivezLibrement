@@ -27,3 +27,6 @@ local_config.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Compiled local Windows launcher binaries (rebuilt via scripts/build_launchers.ps1)
+*.exe
