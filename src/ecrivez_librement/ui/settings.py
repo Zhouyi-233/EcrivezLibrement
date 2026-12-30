@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -28,6 +29,14 @@ from ..config import PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_pat
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
 from ..engines.router import ENGINE_RAPIDOCR, ENGINE_VLM, create_backend
 from ..i18n import UI_LANGUAGES, tr
+from .sound import (
+    SOUND_CRYSTAL,
+    SOUND_CUSTOM,
+    SOUND_DING,
+    SOUND_NONE,
+    SOUND_POP,
+    play_commit_sound,
+)
 
 
 class _ConnectionTestWorker(QThread):
@@ -170,6 +179,44 @@ class SettingsDialog(QDialog):
         self.scribble_erase_chk = QCheckBox()
         uf.addRow(self.lbl_scribble_erase, self.scribble_erase_chk)
 
+        self.lbl_sound = QLabel()
+        sound_row = QHBoxLayout()
+        self.sound_preset_combo = QComboBox()
+        self.sound_preset_combo.addItem("", SOUND_DING)
+        self.sound_preset_combo.addItem("", SOUND_CRYSTAL)
+        self.sound_preset_combo.addItem("", SOUND_POP)
+        self.sound_preset_combo.addItem("", SOUND_CUSTOM)
+        self.sound_preset_combo.addItem("", SOUND_NONE)
+        self.sound_preset_combo.currentIndexChanged.connect(self._on_sound_preset_changed)
+        self.preview_sound_btn = QPushButton()
+        self.preview_sound_btn.setMinimumWidth(58)
+        self.preview_sound_btn.clicked.connect(self._on_preview_sound)
+        self.sound_volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sound_volume_slider.setRange(0, 100)
+        self.sound_volume_slider.setFixedWidth(92)
+        self.sound_volume_label = QLabel("72%")
+        self.sound_volume_label.setFixedWidth(36)
+        self.sound_volume_slider.valueChanged.connect(
+            lambda v: self.sound_volume_label.setText(f"{v}%")
+        )
+        sound_row.addWidget(self.sound_preset_combo, stretch=1)
+        sound_row.addWidget(self.preview_sound_btn)
+        sound_row.addWidget(self.sound_volume_slider)
+        sound_row.addWidget(self.sound_volume_label)
+        uf.addRow(self.lbl_sound, sound_row)
+
+        self.lbl_custom_sound = QLabel()
+        self.custom_sound_row_widget = QWidget()
+        custom_sound_row = QHBoxLayout(self.custom_sound_row_widget)
+        custom_sound_row.setContentsMargins(0, 0, 0, 0)
+        self.custom_sound_edit = QLineEdit()
+        self.browse_sound_btn = QPushButton()
+        self.browse_sound_btn.setMinimumWidth(68)
+        self.browse_sound_btn.clicked.connect(self._on_browse_sound)
+        custom_sound_row.addWidget(self.custom_sound_edit, stretch=1)
+        custom_sound_row.addWidget(self.browse_sound_btn)
+        uf.addRow(self.lbl_custom_sound, self.custom_sound_row_widget)
+
         self.lbl_context = QLabel()
         self.context_chk = QCheckBox()
         uf.addRow(self.lbl_context, self.context_chk)
@@ -282,6 +329,17 @@ class SettingsDialog(QDialog):
         self.right_click_chk.setText(self._t("chk_right_click"))
         self.lbl_scribble_erase.setText(self._t("lbl_scribble_erase"))
         self.scribble_erase_chk.setText(self._t("chk_scribble_erase"))
+
+        self.lbl_sound.setText(self._t("lbl_sound"))
+        self.sound_preset_combo.setItemText(0, self._t("sound_ding"))
+        self.sound_preset_combo.setItemText(1, self._t("sound_crystal"))
+        self.sound_preset_combo.setItemText(2, self._t("sound_pop"))
+        self.sound_preset_combo.setItemText(3, self._t("sound_custom"))
+        self.sound_preset_combo.setItemText(4, self._t("sound_none"))
+        self.preview_sound_btn.setText(self._t("btn_preview_sound"))
+        self.lbl_custom_sound.setText(self._t("lbl_custom_sound"))
+        self.custom_sound_edit.setPlaceholderText(self._t("ph_custom_sound"))
+        self.browse_sound_btn.setText(self._t("btn_browse"))
         self.lbl_context.setText(self._t("lbl_context"))
         self.context_chk.setText(self._t("chk_context"))
 
@@ -342,6 +400,16 @@ class SettingsDialog(QDialog):
         self.debounce_spin.setValue(int(self._config.debounce_ms))
         self.right_click_chk.setChecked(self._config.right_click_submit)
         self.scribble_erase_chk.setChecked(self._config.scribble_erase)
+
+        s_idx = self.sound_preset_combo.findData(self._config.sound_preset)
+        if s_idx >= 0:
+            self.sound_preset_combo.blockSignals(True)
+            self.sound_preset_combo.setCurrentIndex(s_idx)
+            self.sound_preset_combo.blockSignals(False)
+        self.sound_volume_slider.setValue(int(round(self._config.sound_volume * 100)))
+        self.custom_sound_edit.setText(self._config.custom_sound_path)
+        self._on_sound_preset_changed()
+
         self.context_chk.setChecked(self._config.context_enabled)
 
         m_idx = self.math_wrap_combo.findData(self._config.math_wrap)
@@ -369,6 +437,37 @@ class SettingsDialog(QDialog):
             self.timeout_spin,
         ):
             w.setEnabled(is_vlm)
+
+    def _on_sound_preset_changed(self) -> None:
+        preset = str(self.sound_preset_combo.currentData() or SOUND_DING)
+        is_custom = preset == SOUND_CUSTOM
+        is_enabled = preset != SOUND_NONE
+        self.lbl_custom_sound.setVisible(is_custom)
+        self.custom_sound_row_widget.setVisible(is_custom)
+        self.preview_sound_btn.setEnabled(is_enabled)
+        self.sound_volume_slider.setEnabled(is_enabled)
+        self.adjustSize()
+
+    def _on_preview_sound(self) -> None:
+        preset = str(self.sound_preset_combo.currentData() or SOUND_DING)
+        vol = self.sound_volume_slider.value() / 100.0
+        play_commit_sound(
+            self._config,
+            preset_override=preset,
+            custom_path_override=self.custom_sound_edit.text().strip(),
+            volume_override=vol,
+        )
+
+    def _on_browse_sound(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self._t("dlg_pick_sound"),
+            self.custom_sound_edit.text().strip(),
+            "Audio Files (*.wav *.mp3 *.ogg *.flac *.m4a);;All Files (*.*)",
+        )
+        if path:
+            self.custom_sound_edit.setText(path)
+            self._on_preview_sound()
 
     def _on_ui_lang_changed(self) -> None:
         code = str(self.ui_lang_combo.currentData() or "zh")
@@ -409,6 +508,9 @@ class SettingsDialog(QDialog):
         cfg.debounce_ms = int(self.debounce_spin.value())
         cfg.right_click_submit = self.right_click_chk.isChecked()
         cfg.scribble_erase = self.scribble_erase_chk.isChecked()
+        cfg.sound_preset = str(self.sound_preset_combo.currentData() or SOUND_DING)
+        cfg.custom_sound_path = self.custom_sound_edit.text().strip()
+        cfg.sound_volume = self.sound_volume_slider.value() / 100.0
         cfg.context_enabled = self.context_chk.isChecked()
         cfg.math_wrap = str(self.math_wrap_combo.currentData())
         cfg.inject_strategy = str(self.inject_combo.currentData())

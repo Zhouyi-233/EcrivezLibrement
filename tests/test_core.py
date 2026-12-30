@@ -195,3 +195,43 @@ def test_engine_router_and_phase2_config_roundtrip(tmp_path: Path) -> None:
     loaded = load_config(cfg_file)
     assert loaded.engine_type == ENGINE_RAPIDOCR
     assert loaded.scribble_erase is False
+
+
+def test_sound_presets_volume_and_custom_hook(tmp_path: Path) -> None:
+    from ecrivez_librement.ui.sound import (
+        SOUND_CRYSTAL,
+        SOUND_CUSTOM,
+        SOUND_DING,
+        SOUND_POP,
+        _scale_wav_volume,
+        clear_commit_sound_hooks,
+        ensure_bundled_preset_wavs,
+        play_commit_sound,
+        register_commit_sound_hook,
+        synthesize_preset_wav,
+    )
+
+    for preset in (SOUND_DING, SOUND_CRYSTAL, SOUND_POP):
+        wav = synthesize_preset_wav(preset)
+        assert wav.startswith(b"RIFF") and b"WAVE" in wav[:16]
+        scaled = _scale_wav_volume(wav, 0.5)
+        assert scaled.startswith(b"RIFF") and len(scaled) == len(wav)
+
+    written = ensure_bundled_preset_wavs(tmp_path)
+    assert len(written) == 3
+    assert all(p.exists() and p.stat().st_size > 1000 for p in written)
+
+    # Verify custom sound hook extension interface overrides playback cleanly
+    called: list[str] = []
+
+    def my_hook(cfg: AppConfig) -> bool:
+        called.append(cfg.sound_preset)
+        return True
+
+    clear_commit_sound_hooks()
+    register_commit_sound_hook(my_hook)
+    try:
+        assert play_commit_sound(AppConfig(sound_preset=SOUND_CUSTOM))
+        assert called == [SOUND_CUSTOM]
+    finally:
+        clear_commit_sound_hooks()

@@ -76,6 +76,9 @@ class AppConfig:
     debounce_ms: int = 800
     right_click_submit: bool = True
     scribble_erase: bool = True
+    sound_preset: str = "ding"  # "ding" | "crystal" | "pop" | "custom" | "none"
+    custom_sound_path: str = ""
+    sound_volume: float = 0.72
     inject_strategy: str = "auto"  # "auto" | "unicode" | "clipboard"
     math_wrap: str = "inline"  # "inline" ($...$) | "block" ($$...$$) | "raw"
     context_enabled: bool = True

@@ -52,6 +52,7 @@ from ..platform.win32_input import (
 )
 from .icons import create_close_icon, create_fullscreen_icon, create_gear_icon, create_hide_icon
 from .settings import SettingsDialog
+from .sound import play_commit_sound
 
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -1052,6 +1053,7 @@ class FloatingInkWindow(QWidget):
         if len(preview) > 32:
             preview = preview[:32] + "…"
         if ok:
+            play_commit_sound(self.config)
             status_key = "status_committed_skipped_click" if click_skipped else "status_committed"
             self._set_status(
                 self._t(status_key, ms=f"{result.latency_ms:.0f}", preview=preview),
