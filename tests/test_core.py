@@ -235,3 +235,8 @@ def test_sound_presets_volume_and_custom_hook(tmp_path: Path) -> None:
         assert called == [SOUND_CUSTOM]
     finally:
         clear_commit_sound_hooks()
+
+    # On Windows, verify real async playback path returns True (no SND_MEMORY|SND_ASYNC RuntimeError)
+    import sys
+    if sys.platform == "win32":
+        assert play_commit_sound(AppConfig(sound_preset=SOUND_DING, sound_volume=0.05))

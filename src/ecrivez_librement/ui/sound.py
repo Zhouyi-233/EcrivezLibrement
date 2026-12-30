@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import array
+import hashlib
 import io
 import math
-import struct
 import sys
+import tempfile
 import wave
 from pathlib import Path
 from typing import Callable
@@ -179,14 +180,31 @@ def _load_preset_wav(preset: str) -> bytes:
     return data
 
 
+_PLAY_CACHE_DIR = Path(tempfile.gettempdir()) / "ecrivez_librement_sounds"
+
+
 def _play_wav_bytes_async(wav_bytes: bytes, volume: float) -> bool:
     if not IS_WINDOWS or volume <= 0.0:
         return False
     try:
         import winsound
 
-        scaled = _scale_wav_volume(wav_bytes, volume)
-        winsound.PlaySound(scaled, winsound.SND_MEMORY | winsound.SND_ASYNC)
+        vol_pct = max(1, min(100, int(round(float(volume) * 100))))
+        digest = hashlib.blake2b(wav_bytes[:256], digest_size=6).hexdigest()
+        _PLAY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_path = _PLAY_CACHE_DIR / f"{digest}_{len(wav_bytes)}_{vol_pct}.wav"
+        if not cache_path.exists():
+            scaled = _scale_wav_volume(wav_bytes, vol_pct / 100.0)
+            tmp_path = cache_path.with_suffix(".tmp")
+            tmp_path.write_bytes(scaled)
+            tmp_path.replace(cache_path)
+
+        # Note: CPython winsound forbids SND_MEMORY | SND_ASYNC; SND_FILENAME | SND_ASYNC works natively.
+        # SND_NODEFAULT ensures Windows never plays its ugly default fallback beep.
+        winsound.PlaySound(
+            str(cache_path),
+            winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+        )
         return True
     except Exception:
         return False
