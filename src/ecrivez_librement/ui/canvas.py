@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,7 +25,7 @@ from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL, RecognitionResult
 from ..engines.openai_vlm import OpenAICompatibleVLMBackend
 from ..i18n import tr
 from ..ink.renderer import render_strokes_to_png
-from ..ink.stroke import Stroke, StrokeHistory
+from ..ink.stroke import Stroke, StrokeHistory, union_bbox
 from ..platform.win32_input import (
     IS_WINDOWS,
     MA_NOACTIVATE,
@@ -37,8 +38,8 @@ from ..platform.win32_input import (
     WM_MOUSEACTIVATE,
     apply_no_activate,
     click_at,
+    find_editable_control_point,
     inject_text,
-    is_editable_control_at,
     register_global_hotkey,
     send_backspaces,
     unregister_global_hotkey,
@@ -54,7 +55,7 @@ HOTKEY_FULLSCREEN_ID = 1002
 
 
 class _RecognizeWorker(QThread):
-    succeeded = Signal(object, object, bool, object)  # (result, strokes, was_fullscreen, origin_phys)
+    succeeded = Signal(object, object, bool, object)  # (result, strokes, was_fullscreen, target_candidates)
     failed = Signal(str, object)  # (error_msg, list[Stroke])
 
     def __init__(
@@ -64,7 +65,7 @@ class _RecognizeWorker(QThread):
         mode: str,
         context_text: str,
         was_fullscreen: bool = False,
-        origin_phys: tuple[int, int] | None = None,
+        target_candidates: list[tuple[int, int]] | None = None,
     ) -> None:
         super().__init__()
         self._config = deepcopy(config)
@@ -72,7 +73,7 @@ class _RecognizeWorker(QThread):
         self._mode = mode
         self._context_text = context_text
         self._was_fullscreen = was_fullscreen
-        self._origin_phys = origin_phys
+        self._target_candidates = target_candidates or []
 
     def run(self) -> None:
         try:
@@ -88,7 +89,7 @@ class _RecognizeWorker(QThread):
                 context_text=self._context_text,
                 math_wrap=self._config.math_wrap,
             )
-            self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._origin_phys)
+            self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
         except Exception as exc:
             self.failed.emit(str(exc), self._strokes)
 
@@ -103,6 +104,7 @@ class InkSurface(QWidget):
     def __init__(self, config: AppConfig, parent=None) -> None:
         super().__init__(parent)
         self.config = config
+        self.lang_override: str | None = None
         self.history = StrokeHistory()
         self.is_fullscreen = False
         self._current_stroke: Stroke | None = None
@@ -248,7 +250,7 @@ class InkSurface(QWidget):
             font = QFont("Microsoft YaHei UI", 16 if self.is_fullscreen else 11)
             font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.0)
             painter.setFont(font)
-            lang = self.config.ui_language or "zh"
+            lang = self.lang_override or self.config.ui_language or "zh"
             hint = (
                 tr(lang, "placeholder_multilingual")
                 if self.config.mode == MODE_MULTILINGUAL
@@ -302,18 +304,19 @@ class FloatingInkWindow(QWidget):
     """Frameless, always-on-top, non-activating floating ink pad (compact & fullscreen)."""
 
     language_changed = Signal(str)
+    mode_changed = Signal(str)
     quit_requested = Signal()
 
     def __init__(self, config: AppConfig) -> None:
         super().__init__(None)
         self.config = config
+        self._ui_lang_override: str | None = None
         self._drag_offset: QPoint | None = None
         self._resizing = False
         self._resize_start_pos: QPoint | None = None
         self._resize_start_size = None
 
         self._is_fullscreen = False
-        self._fullscreen_from_hidden = False
         self._saved_normal_geometry: QRect | None = None
 
         self._active_workers: list[_RecognizeWorker] = []
@@ -334,7 +337,7 @@ class FloatingInkWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setMinimumSize(460, 170)
+        self.setMinimumSize(540, 170)
 
         self.debounce_timer = QTimer(self)
         self.debounce_timer.setSingleShot(True)
@@ -344,8 +347,11 @@ class FloatingInkWindow(QWidget):
         self._restore_geometry()
         self._apply_config_to_ui()
 
+    def _active_lang(self) -> str:
+        return self._ui_lang_override or self.config.ui_language or "zh"
+
     def _t(self, key: str, **kwargs) -> str:
-        return tr(self.config.ui_language or "zh", key, **kwargs)
+        return tr(self._active_lang(), key, **kwargs)
 
     def _build_ui(self) -> None:
         self.outer_layout = QVBoxLayout(self)
@@ -355,16 +361,16 @@ class FloatingInkWindow(QWidget):
         self.card = QWidget(self)
         self.card.setObjectName("InkCard")
         self.card.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(10, 6, 10, 6)
-        card_layout.setSpacing(4)
+        self.card_layout = QVBoxLayout(self.card)
+        self.card_layout.setContentsMargins(10, 6, 10, 6)
+        self.card_layout.setSpacing(4)
 
         # --- Top floating toolbar (wrapped in container so fullscreen gets a crisp frosted pill) ---
         self.toolbar_container = QWidget(self.card)
         self.toolbar_container.setObjectName("ToolbarPill")
         self.toolbar_container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         top = QHBoxLayout(self.toolbar_container)
-        top.setContentsMargins(4, 2, 4, 2)
+        top.setContentsMargins(6, 3, 6, 3)
         top.setSpacing(6)
 
         self.drag_handle = QLabel(f"⋮⋮ {APP_NAME}")
@@ -375,10 +381,15 @@ class FloatingInkWindow(QWidget):
         self.drag_handle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         top.addWidget(self.drag_handle)
 
-        self.mode_btn = self._make_btn("", "")
-        self.mode_btn.clicked.connect(self.toggle_mode)
-        top.addWidget(self.mode_btn)
+        # Compact inline status indicator shown ONLY in fullscreen (keeps bottom edge 100% open)
+        self.fs_status_label = QLabel()
+        self.fs_status_label.setStyleSheet("color: #0284C7; font-size: 11px; padding-left: 6px;")
+        self.fs_status_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.fs_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.fs_status_label.setVisible(False)
+        top.addWidget(self.fs_status_label, stretch=1)
 
+        self._toolbar_spacer_idx = top.count()
         top.addStretch()
 
         self.submit_btn = self._make_btn("", "")
@@ -398,17 +409,20 @@ class FloatingInkWindow(QWidget):
         self.rollback_btn.clicked.connect(self._on_rollback_commit)
         top.addWidget(self.rollback_btn)
 
-        self.fullscreen_btn = self._make_icon_btn(create_fullscreen_icon(active=False), "")
-        self.fullscreen_btn.clicked.connect(self.toggle_fullscreen)
-        top.addWidget(self.fullscreen_btn)
-
+        # App settings button followed by Windows-native window controls: [—] [⛶] [×]
         self.settings_btn = self._make_icon_btn(create_gear_icon(), "")
         self.settings_btn.clicked.connect(self.open_settings)
         top.addWidget(self.settings_btn)
 
+        top.addSpacing(4)
+
         self.hide_btn = self._make_icon_btn(create_hide_icon(), "")
         self.hide_btn.clicked.connect(self.hide)
         top.addWidget(self.hide_btn)
+
+        self.fullscreen_btn = self._make_icon_btn(create_fullscreen_icon(active=False), "")
+        self.fullscreen_btn.clicked.connect(self.toggle_fullscreen)
+        top.addWidget(self.fullscreen_btn)
 
         self.close_btn = self._make_icon_btn(create_close_icon(), "")
         self.close_btn.setStyleSheet(
@@ -431,16 +445,16 @@ class FloatingInkWindow(QWidget):
         self.close_btn.clicked.connect(self.quit_requested.emit)
         top.addWidget(self.close_btn)
 
-        card_layout.addWidget(self.toolbar_container)
+        self.card_layout.addWidget(self.toolbar_container)
 
         # --- Ink Surface ---
         self.surface = InkSurface(self.config, self.card)
         self.surface.stroke_started.connect(self._on_stroke_started)
         self.surface.stroke_finished.connect(self._on_stroke_finished)
         self.surface.quick_submit_requested.connect(self.trigger_recognition)
-        card_layout.addWidget(self.surface, stretch=1)
+        self.card_layout.addWidget(self.surface, stretch=1)
 
-        # --- Bottom status strip ---
+        # --- Bottom status strip (hidden in fullscreen so bottom-edge descenders like j/g/y never clip) ---
         self.bottom_bar = QWidget(self.card)
         self.bottom_bar.setObjectName("BottomPill")
         self.bottom_bar.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -450,6 +464,7 @@ class FloatingInkWindow(QWidget):
         self.status_label = QLabel()
         self.status_label.setStyleSheet("color: #64748B; font-size: 11px;")
         self.status_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bottom.addWidget(self.status_label, stretch=1)
 
         self.resize_grip = QLabel("◢")
@@ -458,7 +473,7 @@ class FloatingInkWindow(QWidget):
         self.resize_grip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         bottom.addWidget(self.resize_grip)
 
-        card_layout.addWidget(self.bottom_bar)
+        self.card_layout.addWidget(self.bottom_bar)
         self.outer_layout.addWidget(self.card)
 
         self._update_card_style(busy=False)
@@ -564,7 +579,7 @@ class FloatingInkWindow(QWidget):
             )
 
     def _restore_geometry(self) -> None:
-        self.resize(max(460, self.config.canvas_width), max(170, self.config.canvas_height))
+        self.resize(max(540, self.config.canvas_width), max(170, self.config.canvas_height))
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -578,7 +593,6 @@ class FloatingInkWindow(QWidget):
                 self.move(x, y)
 
     def _apply_translations(self) -> None:
-        self.mode_btn.setToolTip(self._t("tip_mode"))
         self.submit_btn.setText(self._t("btn_submit"))
         self.submit_btn.setToolTip(self._t("tip_submit"))
         self.undo_btn.setText(self._t("btn_undo"))
@@ -596,41 +610,8 @@ class FloatingInkWindow(QWidget):
 
     def _apply_config_to_ui(self) -> None:
         self.surface.config = self.config
+        self.surface.lang_override = self._ui_lang_override
         self._apply_translations()
-
-        if self.config.mode == MODE_MATH_LATEX:
-            self.mode_btn.setText(self._t("mode_math"))
-            self.mode_btn.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #DBEAFE;
-                    color: #1D4ED8;
-                    border: 1px solid #93C5FD;
-                    border-radius: 6px;
-                    padding: 2px 8px;
-                    font-size: 11px;
-                    font-family: "Microsoft YaHei UI";
-                }
-                QPushButton:hover { background-color: #BFDBFE; }
-                """
-            )
-        else:
-            self.mode_btn.setText(self._t("mode_multilingual"))
-            self.mode_btn.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #ECFDF5;
-                    color: #047857;
-                    border: 1px solid #A7F3D0;
-                    border-radius: 6px;
-                    padding: 2px 8px;
-                    font-size: 11px;
-                    font-family: "Microsoft YaHei UI";
-                }
-                QPushButton:hover { background-color: #D1FAE5; }
-                """
-            )
-
         self._update_card_style(busy=self._pending_jobs > 0)
         self.surface.update()
 
@@ -639,20 +620,40 @@ class FloatingInkWindow(QWidget):
         else:
             self._set_status(self._t("status_ready"), color="#64748B")
 
+    def _on_language_preview(self, lang: str) -> None:
+        """Immediately update writing bar & tray when user switches UI language in Settings."""
+        self._ui_lang_override = lang
+        self.surface.lang_override = lang
+        self._apply_translations()
+        self.surface.update()
+        if not self.config.api_base_url or not self.config.model:
+            self._set_status(self._t("status_setup_hint"), color="#D97706")
+        elif self._is_fullscreen:
+            self._set_status(self._t("status_fullscreen_on"), color="#0284C7")
+        else:
+            self._set_status(self._t("status_ready"), color="#64748B")
+        self.language_changed.emit(lang)
+
     def _set_status(self, text: str, color: str = "#64748B") -> None:
         self.status_label.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.status_label.setText(text)
+        self.fs_status_label.setStyleSheet(f"color: {color}; font-size: 11px; padding-left: 6px;")
+        self.fs_status_label.setText(text)
 
     # --- Fullscreen free-writing mode ---
-    def _enter_fullscreen(self, from_hidden: bool = False) -> None:
-        self._fullscreen_from_hidden = from_hidden
-        if not from_hidden and not self._is_fullscreen:
+    def _enter_fullscreen(self) -> None:
+        if not self._is_fullscreen and self.isVisible():
             self._saved_normal_geometry = self.geometry()
         elif self._saved_normal_geometry is None:
             self._saved_normal_geometry = self.geometry()
         self._is_fullscreen = True
         self.surface.is_fullscreen = True
         self.outer_layout.setContentsMargins(0, 0, 0, 0)
+        # Keep top bar floating neatly while bottom/left/right reach full monitor edges
+        # so descenders like j/g/y/p/q near bottom chat boxes never get clipped.
+        self.card_layout.setContentsMargins(0, 6, 0, 0)
+        self.bottom_bar.setVisible(False)
+        self.fs_status_label.setVisible(True)
         self.resize_grip.setVisible(False)
         self.drag_handle.setCursor(Qt.CursorShape.ArrowCursor)
         self.fullscreen_btn.setIcon(create_fullscreen_icon(active=True, color="#0284C7"))
@@ -660,7 +661,9 @@ class FloatingInkWindow(QWidget):
 
         screen = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
         if screen is not None:
-            self.setGeometry(screen.availableGeometry())
+            # Use full screen.geometry() (including taskbar zone) so writing j/g/y over
+            # bottom input fields has full vertical travel below the box.
+            self.setGeometry(screen.geometry())
         self._update_card_style(busy=self._pending_jobs > 0)
         if not self.isVisible():
             self.show()
@@ -670,9 +673,11 @@ class FloatingInkWindow(QWidget):
 
     def _exit_fullscreen(self, hide_window: bool = False) -> None:
         self._is_fullscreen = False
-        self._fullscreen_from_hidden = False
         self.surface.is_fullscreen = False
         self.outer_layout.setContentsMargins(6, 6, 6, 6)
+        self.card_layout.setContentsMargins(10, 6, 10, 6)
+        self.bottom_bar.setVisible(True)
+        self.fs_status_label.setVisible(False)
         self.resize_grip.setVisible(True)
         self.drag_handle.setCursor(Qt.CursorShape.SizeAllCursor)
         self.fullscreen_btn.setIcon(create_fullscreen_icon(active=False))
@@ -686,17 +691,18 @@ class FloatingInkWindow(QWidget):
             self._restore_geometry()
         self._update_card_style(busy=self._pending_jobs > 0)
         if not hide_window:
+            if not self.isVisible():
+                self.show()
             apply_no_activate(int(self.winId()))
             self.surface.update()
             self._set_status(self._t("status_fullscreen_off"), color="#64748B")
 
     def toggle_fullscreen(self) -> None:
-        if not self.isVisible():
-            self._enter_fullscreen(from_hidden=True)
-        elif not self._is_fullscreen:
-            self._enter_fullscreen(from_hidden=False)
+        if not self.isVisible() or not self._is_fullscreen:
+            self._enter_fullscreen()
         else:
-            self._exit_fullscreen(hide_window=self._fullscreen_from_hidden)
+            # Always return to the compact floating pad instead of vanishing completely
+            self._exit_fullscreen(hide_window=False)
 
     # --- Win32 non-activating + global hotkeys ---
     def showEvent(self, event) -> None:
@@ -824,6 +830,7 @@ class FloatingInkWindow(QWidget):
         )
         save_config(self.config)
         self._apply_config_to_ui()
+        self.mode_changed.emit(self.config.mode)
         label = (
             self._t("mode_math")
             if self.config.mode == MODE_MATH_LATEX
@@ -839,21 +846,71 @@ class FloatingInkWindow(QWidget):
             return ""
         return "".join(self._context_buffer)
 
-    def _stroke_origin_physical(self, strokes: list[Stroke]) -> tuple[int, int] | None:
-        """Convert first stroke start point from surface coords to physical Win32 screen pixels."""
-        for stroke in strokes:
-            if stroke.points:
-                p0 = stroke.points[0]
-                global_pt = self.surface.mapToGlobal(QPoint(int(round(p0.x)), int(round(p0.y))))
-                screen = QApplication.screenAt(global_pt) or QApplication.primaryScreen()
-                if screen is None:
-                    return (global_pt.x(), global_pt.y())
-                dpr = screen.devicePixelRatio()
-                origin = screen.geometry().topLeft()
-                phys_x = int(round(origin.x() + (global_pt.x() - origin.x()) * dpr))
-                phys_y = int(round(origin.y() + (global_pt.y() - origin.y()) * dpr))
-                return (phys_x, phys_y)
-        return None
+    def _surface_to_physical(self, x: float, y: float) -> tuple[int, int]:
+        global_pt = self.surface.mapToGlobal(QPoint(int(round(x)), int(round(y))))
+        screen = QApplication.screenAt(global_pt) or QApplication.primaryScreen()
+        if screen is None:
+            return (global_pt.x(), global_pt.y())
+        dpr = screen.devicePixelRatio()
+        origin = screen.geometry().topLeft()
+        phys_x = int(round(origin.x() + (global_pt.x() - origin.x()) * dpr))
+        phys_y = int(round(origin.y() + (global_pt.y() - origin.y()) * dpr))
+        return (phys_x, phys_y)
+
+    def _stroke_target_candidates_physical(self, strokes: list[Stroke]) -> list[tuple[int, int]]:
+        """Collect prioritized physical-pixel probe points across the ink body.
+
+        Solves letters like 'j', 'g', 'y', 'p', 'q' or dot-first strokes where the first
+        pen-down point lands slightly above/below a thin input box while the stroke body
+        passes right across the editable field.
+        """
+        non_empty = [s for s in strokes if s.points]
+        if not non_empty:
+            return []
+
+        raw_pts: list[tuple[float, float]] = []
+        first = non_empty[0].points
+        raw_pts.append((first[0].x, first[0].y))
+        for frac in (0.5, 0.25, 0.75, 1.0):
+            idx = min(len(first) - 1, int(round(frac * (len(first) - 1))))
+            raw_pts.append((first[idx].x, first[idx].y))
+
+        # Also sample the longest stroke (critical when stroke 1 is the dot of 'j'/'i')
+        longest = max(non_empty, key=lambda s: len(s.points)).points
+        if longest is not first:
+            for frac in (0.5, 0.33, 0.67, 0.0):
+                idx = min(len(longest) - 1, int(round(frac * (len(longest) - 1))))
+                raw_pts.append((longest[idx].x, longest[idx].y))
+
+        bbox = union_bbox(non_empty)
+        if bbox is not None:
+            min_x, min_y, max_x, max_y = bbox
+            w = max(1.0, max_x - min_x)
+            h = max(1.0, max_y - min_y)
+            cx = (min_x + max_x) * 0.5
+            cy = (min_y + max_y) * 0.5
+            raw_pts.extend(
+                [
+                    (cx, cy),
+                    (cx, min_y + 0.35 * h),
+                    (cx, min_y + 0.65 * h),
+                    (min_x + 0.2 * w, cy),
+                    # Small vertical forgiveness around center/start for ultra-thin boxes
+                    (cx, cy - 16.0),
+                    (cx, cy + 16.0),
+                    (first[0].x, first[0].y + 18.0),
+                    (first[0].x, first[0].y - 18.0),
+                ]
+            )
+
+        deduped: list[tuple[int, int]] = []
+        for sx, sy in raw_pts:
+            pt = self._surface_to_physical(sx, sy)
+            if all(abs(pt[0] - ox) + abs(pt[1] - oy) >= 10 for ox, oy in deduped):
+                deduped.append(pt)
+            if len(deduped) >= 14:
+                break
+        return deduped
 
     def trigger_recognition(self) -> None:
         self.debounce_timer.stop()
@@ -864,7 +921,9 @@ class FloatingInkWindow(QWidget):
         snapshot = self.surface.snapshot_and_clear()
         if not snapshot:
             return
-        origin_phys = self._stroke_origin_physical(snapshot) if was_fullscreen else None
+        target_candidates = (
+            self._stroke_target_candidates_physical(snapshot) if was_fullscreen else []
+        )
 
         self._pending_jobs += 1
         self._update_card_style(busy=True)
@@ -877,7 +936,7 @@ class FloatingInkWindow(QWidget):
             mode=self.config.mode,
             context_text=self._current_context(),
             was_fullscreen=was_fullscreen,
-            origin_phys=origin_phys,
+            target_candidates=target_candidates,
         )
         worker.succeeded.connect(self._on_recognition_succeeded)
         worker.failed.connect(self._on_recognition_failed)
@@ -896,7 +955,7 @@ class FloatingInkWindow(QWidget):
         result: RecognitionResult,
         strokes: list[Stroke],
         was_fullscreen: bool,
-        origin_phys: tuple[int, int] | None,
+        target_candidates: list[tuple[int, int]],
     ) -> None:
         text = result.text
         if not text:
@@ -905,26 +964,28 @@ class FloatingInkWindow(QWidget):
 
         click_skipped = False
         if was_fullscreen and self._is_fullscreen:
-            if self.config.fullscreen_click_to_place and origin_phys is not None:
-                # Hide overlay first so hit-test and optional click reach the underlying window
+            if self.config.fullscreen_click_to_place and target_candidates:
+                # Temporarily hide overlay so UIA hit-test and optional click reach the underlying app
                 self.hide()
                 QApplication.processEvents()
                 time.sleep(0.035)
-                editable, _ct = is_editable_control_at(origin_phys[0], origin_phys[1])
-                if editable:
-                    click_at(origin_phys[0], origin_phys[1])
+                editable_pt, _ct = find_editable_control_point(target_candidates)
+                if editable_pt is not None:
+                    click_at(editable_pt[0], editable_pt[1])
                     time.sleep(0.05)
                 else:
                     click_skipped = True
                 ok = inject_text(text, strategy=self.config.inject_strategy)
                 if self.config.fullscreen_auto_hide:
-                    self._exit_fullscreen(hide_window=True)
+                    # Retreat to compact floating writing pad instead of vanishing completely
+                    self._exit_fullscreen(hide_window=False)
                 else:
                     self.show()
                     apply_no_activate(int(self.winId()))
             else:
                 if self.config.fullscreen_auto_hide:
-                    self._exit_fullscreen(hide_window=True)
+                    # Return to compact floating pad so user keeps the pad ready without blocking screen
+                    self._exit_fullscreen(hide_window=False)
                     QApplication.processEvents()
                     time.sleep(0.025)
                 ok = inject_text(text, strategy=self.config.inject_strategy)
@@ -967,16 +1028,27 @@ class FloatingInkWindow(QWidget):
 
     def open_settings(self) -> None:
         self.debounce_timer.stop()
+        prev_lang = self.config.ui_language or "zh"
         dlg = SettingsDialog(self.config, parent=None)
+        dlg.language_preview_changed.connect(self._on_language_preview)
         if dlg.exec():
+            self._ui_lang_override = None
             self.config = dlg.result_config()
             save_config(self.config)
             self._apply_config_to_ui()
             self.language_changed.emit(self.config.ui_language)
+            self.mode_changed.emit(self.config.mode)
             self._set_status(
                 self._t("status_saved", model=self.config.model or self._t("model_unset")),
                 color="#059669",
             )
+        else:
+            # Revert live language preview if user cancelled
+            if self._ui_lang_override is not None:
+                self._ui_lang_override = None
+                self.surface.lang_override = None
+                self._apply_config_to_ui()
+                self.language_changed.emit(prev_lang)
 
     def cleanup(self) -> None:
         self.save_window_state()

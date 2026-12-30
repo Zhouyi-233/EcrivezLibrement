@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME
 from ..config import PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
+from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
 from ..engines.openai_vlm import OpenAICompatibleVLMBackend
 from ..i18n import UI_LANGUAGES, tr
 
@@ -45,13 +46,15 @@ class _ConnectionTestWorker(QThread):
 class SettingsDialog(QDialog):
     """Standard focusable dialog so the user can freely type/paste API keys and URLs."""
 
+    language_preview_changed = Signal(str)
+
     def __init__(self, config: AppConfig, parent=None) -> None:
         super().__init__(parent)
         self._config = deepcopy(config)
         self._lang = self._config.ui_language or "zh"
         self._worker: _ConnectionTestWorker | None = None
 
-        self.setMinimumWidth(540)
+        self.setMinimumWidth(660)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
 
         self._build_ui()
@@ -69,6 +72,7 @@ class SettingsDialog(QDialog):
         self.engine_box = QGroupBox()
         ef = QFormLayout(self.engine_box)
         ef.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        ef.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         self.lbl_preset = QLabel()
         self.preset_combo = QComboBox()
@@ -86,7 +90,7 @@ class SettingsDialog(QDialog):
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.toggle_key_btn = QPushButton()
-        self.toggle_key_btn.setFixedWidth(58)
+        self.toggle_key_btn.setMinimumWidth(72)
         self.toggle_key_btn.setCheckable(True)
         self.toggle_key_btn.toggled.connect(self._toggle_key_visibility)
         key_row.addWidget(self.api_key_edit)
@@ -109,6 +113,7 @@ class SettingsDialog(QDialog):
         self.ux_box = QGroupBox()
         uf = QFormLayout(self.ux_box)
         uf.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        uf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         self.lbl_ui_lang = QLabel()
         self.ui_lang_combo = QComboBox()
@@ -116,6 +121,12 @@ class SettingsDialog(QDialog):
             self.ui_lang_combo.addItem(display, code)
         self.ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
         uf.addRow(self.lbl_ui_lang, self.ui_lang_combo)
+
+        self.lbl_mode = QLabel()
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("", MODE_MULTILINGUAL)
+        self.mode_combo.addItem("", MODE_MATH_LATEX)
+        uf.addRow(self.lbl_mode, self.mode_combo)
 
         self.lbl_scripts = QLabel()
         scripts_widget = QWidget()
@@ -205,6 +216,7 @@ class SettingsDialog(QDialog):
         root.addWidget(self.status_label)
 
         self.path_note = QLabel()
+        self.path_note.setWordWrap(True)
         self.path_note.setStyleSheet("color: #6B7280; font-size: 11px;")
         root.addWidget(self.path_note)
 
@@ -242,6 +254,9 @@ class SettingsDialog(QDialog):
 
         self.ux_box.setTitle(self._t("group_ux"))
         self.lbl_ui_lang.setText(self._t("lbl_ui_lang"))
+        self.lbl_mode.setText(self._t("lbl_mode"))
+        self.mode_combo.setItemText(0, self._t("mode_opt_multilingual"))
+        self.mode_combo.setItemText(1, self._t("mode_opt_math"))
         self.lbl_scripts.setText(self._t("lbl_scripts"))
         self.lbl_languages_hint.setText(self._t("lbl_languages_hint"))
         self.languages_edit.setPlaceholderText(self._t("ph_languages_hint"))
@@ -274,6 +289,7 @@ class SettingsDialog(QDialog):
         self.test_btn.setText(self._t("btn_test"))
         self.cancel_btn.setText(self._t("btn_cancel"))
         self.save_btn.setText(self._t("btn_save"))
+        self.adjustSize()
 
     def _populate(self) -> None:
         idx = self.preset_combo.findText(self._config.provider_preset)
@@ -287,6 +303,10 @@ class SettingsDialog(QDialog):
             self.ui_lang_combo.blockSignals(True)
             self.ui_lang_combo.setCurrentIndex(lang_idx)
             self.ui_lang_combo.blockSignals(False)
+
+        mode_idx = self.mode_combo.findData(self._config.mode)
+        if mode_idx >= 0:
+            self.mode_combo.setCurrentIndex(mode_idx)
 
         self.base_url_edit.setText(self._config.api_base_url)
         self.api_key_edit.setText(self._config.api_key)
@@ -318,6 +338,7 @@ class SettingsDialog(QDialog):
         code = str(self.ui_lang_combo.currentData() or "zh")
         self._lang = code
         self._apply_translations()
+        self.language_preview_changed.emit(code)
 
     def _on_preset_changed(self, name: str) -> None:
         preset = PROVIDER_PRESETS.get(name)
@@ -342,6 +363,7 @@ class SettingsDialog(QDialog):
         cfg.model = self.model_edit.text().strip()
         cfg.timeout_sec = float(self.timeout_spin.value())
         cfg.ui_language = str(self.ui_lang_combo.currentData() or "zh")
+        cfg.mode = str(self.mode_combo.currentData() or MODE_MULTILINGUAL)
         cfg.selected_scripts = [
             code for code, cb in self.script_checkboxes.items() if cb.isChecked()
         ]

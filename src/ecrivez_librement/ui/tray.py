@@ -7,6 +7,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, 
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from .. import APP_NAME
+from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
 from ..i18n import tr
 
 
@@ -50,13 +51,17 @@ class AppTrayIcon(QSystemTrayIcon):
         self,
         on_toggle,
         on_fullscreen,
+        on_toggle_mode,
         on_settings,
         on_quit,
         lang: str = "zh",
+        mode: str = MODE_MULTILINGUAL,
         parent=None,
     ) -> None:
         super().__init__(create_app_icon(), parent)
         self._on_toggle = on_toggle
+        self._lang = lang
+        self._mode = mode
 
         menu = QMenu()
         self.toggle_action = QAction("", menu)
@@ -66,6 +71,10 @@ class AppTrayIcon(QSystemTrayIcon):
         self.fullscreen_action = QAction("", menu)
         self.fullscreen_action.triggered.connect(on_fullscreen)
         menu.addAction(self.fullscreen_action)
+
+        self.mode_action = QAction("", menu)
+        self.mode_action.triggered.connect(on_toggle_mode)
+        menu.addAction(self.mode_action)
 
         self.settings_action = QAction("", menu)
         self.settings_action.triggered.connect(on_settings)
@@ -81,10 +90,20 @@ class AppTrayIcon(QSystemTrayIcon):
         self.activated.connect(self._on_activated)
         self.update_language(lang)
 
+    def _refresh_mode_text(self) -> None:
+        key = "tray_mode_to_text" if self._mode == MODE_MATH_LATEX else "tray_mode_to_math"
+        self.mode_action.setText(tr(self._lang, key))
+
+    def update_mode(self, mode: str) -> None:
+        self._mode = mode
+        self._refresh_mode_text()
+
     def update_language(self, lang: str) -> None:
+        self._lang = lang
         self.setToolTip(tr(lang, "tray_tooltip", app=APP_NAME))
         self.toggle_action.setText(tr(lang, "tray_toggle"))
         self.fullscreen_action.setText(tr(lang, "tray_fullscreen"))
+        self._refresh_mode_text()
         self.settings_action.setText(tr(lang, "tray_settings"))
         self.quit_action.setText(tr(lang, "tray_quit", app=APP_NAME))
 

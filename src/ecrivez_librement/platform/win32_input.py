@@ -38,9 +38,24 @@ MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 
 # UI Automation ControlType IDs
+UIA_BUTTON_CONTROL_TYPE = 50000
+UIA_CHECKBOX_CONTROL_TYPE = 50002
 UIA_EDIT_CONTROL_TYPE = 50004
+UIA_HYPERLINK_CONTROL_TYPE = 50005
+UIA_MENUITEM_CONTROL_TYPE = 50007
+UIA_RADIOBUTTON_CONTROL_TYPE = 50013
+UIA_TABITEM_CONTROL_TYPE = 50019
+UIA_TEXT_CONTROL_TYPE = 50020
 UIA_DOCUMENT_CONTROL_TYPE = 50030
 _EDITABLE_UIA_TYPES = {UIA_EDIT_CONTROL_TYPE, UIA_DOCUMENT_CONTROL_TYPE}
+_BLOCKED_UIA_TYPES = {
+    UIA_BUTTON_CONTROL_TYPE,
+    UIA_CHECKBOX_CONTROL_TYPE,
+    UIA_HYPERLINK_CONTROL_TYPE,
+    UIA_MENUITEM_CONTROL_TYPE,
+    UIA_RADIOBUTTON_CONTROL_TYPE,
+    UIA_TABITEM_CONTROL_TYPE,
+}
 _EDITABLE_WIN32_CLASSES = ("edit", "richedit", "scintilla", "_wwg", "consolewindowclass")
 
 VK_BACK = 0x08
@@ -305,14 +320,59 @@ def inject_via_clipboard(text: str, restore_delay: float = 0.14) -> bool:
     return ok
 
 
-def is_editable_control_at(x: int, y: int) -> tuple[bool, int]:
-    """Safely check via Windows UI Automation whether physical screen point (x, y) is an Edit/Document control.
+def _release_com(obj: ctypes.c_void_p) -> None:
+    if obj.value:
+        try:
+            vt = ctypes.cast(
+                ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p)).contents,
+                ctypes.POINTER(ctypes.c_void_p),
+            )
+            release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
+            release(obj)
+        except Exception:
+            pass
+        obj.value = None
 
-    Rejects buttons, hyperlinks, menus, tabs, and desktop panes to prevent accidental clicks.
-    Returns (is_editable, control_type_id).
+
+def _get_uia_control_type(elem: ctypes.c_void_p) -> int:
+    ev = ctypes.cast(
+        ctypes.cast(elem, ctypes.POINTER(ctypes.c_void_p)).contents,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    get_ct = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+    )(ev[21])
+    ct = ctypes.c_int(0)
+    if get_ct(elem, ctypes.byref(ct)) == 0:
+        return int(ct.value)
+    return 0
+
+
+def _win32_class_is_editable(x: int, y: int) -> bool:
+    try:
+        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        if hwnd:
+            buf = ctypes.create_unicode_buffer(128)
+            if user32.GetClassNameW(hwnd, buf, 128) > 0:
+                cname = buf.value.lower()
+                if any(token in cname for token in _EDITABLE_WIN32_CLASSES):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def find_editable_control_point(
+    points: list[tuple[int, int]],
+) -> tuple[tuple[int, int] | None, int]:
+    """Probe prioritized physical screen points inside a single UIA session.
+
+    Returns ((x, y), control_type) for the first point hitting an Edit/Document control
+    (or a Text run directly inside an Edit control), while strictly rejecting buttons,
+    hyperlinks, menus, tabs, checkboxes, and radio buttons.
     """
-    if not IS_WINDOWS:
-        return False, 0
+    if not IS_WINDOWS or not points:
+        return None, 0
 
     try:
         ole32.CoInitialize(None)
@@ -320,7 +380,7 @@ def is_editable_control_at(x: int, y: int) -> tuple[bool, int]:
         pass
 
     uia = ctypes.c_void_p()
-    elem = ctypes.c_void_p()
+    walker = ctypes.c_void_p()
     try:
         hr = ole32.CoCreateInstance(
             ctypes.byref(_CLSID_CUI_AUTOMATION),
@@ -330,51 +390,73 @@ def is_editable_control_at(x: int, y: int) -> tuple[bool, int]:
             ctypes.byref(uia),
         )
         if hr == 0 and uia.value:
-            vtable = ctypes.cast(
+            vt = ctypes.cast(
                 ctypes.cast(uia, ctypes.POINTER(ctypes.c_void_p)).contents,
                 ctypes.POINTER(ctypes.c_void_p),
             )
             elem_from_pt = ctypes.WINFUNCTYPE(
                 ctypes.c_long, ctypes.c_void_p, wintypes.POINT, ctypes.POINTER(ctypes.c_void_p)
-            )(vtable[7])
-            if elem_from_pt(uia, wintypes.POINT(int(x), int(y)), ctypes.byref(elem)) == 0 and elem.value:
-                ev = ctypes.cast(
-                    ctypes.cast(elem, ctypes.POINTER(ctypes.c_void_p)).contents,
+            )(vt[7])
+            get_walker = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+            )(vt[14])
+            get_parent = None
+            if get_walker(uia, ctypes.byref(walker)) == 0 and walker.value:
+                wvt = ctypes.cast(
+                    ctypes.cast(walker, ctypes.POINTER(ctypes.c_void_p)).contents,
                     ctypes.POINTER(ctypes.c_void_p),
                 )
-                get_ct = ctypes.WINFUNCTYPE(
-                    ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
-                )(ev[21])
-                ct = ctypes.c_int(0)
-                if get_ct(elem, ctypes.byref(ct)) == 0:
-                    return (ct.value in _EDITABLE_UIA_TYPES), int(ct.value)
+                get_parent = ctypes.WINFUNCTYPE(
+                    ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+                )(wvt[3])
+
+            for px, py in points:
+                elem = ctypes.c_void_p()
+                try:
+                    if elem_from_pt(uia, wintypes.POINT(int(px), int(py)), ctypes.byref(elem)) == 0 and elem.value:
+                        ct = _get_uia_control_type(elem)
+                        if ct in _EDITABLE_UIA_TYPES:
+                            return (int(px), int(py)), ct
+                        if ct in _BLOCKED_UIA_TYPES:
+                            continue
+                        # Existing text nodes inside Chromium/Electron contenteditable/Edit inputs
+                        # often report ControlType=Text whose parent is Edit (50004).
+                        if ct == UIA_TEXT_CONTROL_TYPE and get_parent is not None:
+                            cur = elem
+                            elem = ctypes.c_void_p()  # ownership moved to cur
+                            try:
+                                for _ in range(2):
+                                    parent = ctypes.c_void_p()
+                                    if get_parent(walker, cur, ctypes.byref(parent)) != 0 or not parent.value:
+                                        break
+                                    _release_com(cur)
+                                    cur = parent
+                                    pct = _get_uia_control_type(cur)
+                                    if pct == UIA_EDIT_CONTROL_TYPE:
+                                        return (int(px), int(py)), pct
+                                    if pct in _BLOCKED_UIA_TYPES:
+                                        break
+                            finally:
+                                _release_com(cur)
+                finally:
+                    _release_com(elem)
     except Exception:
         pass
     finally:
-        for obj in (elem, uia):
-            if obj.value:
-                try:
-                    vt = ctypes.cast(
-                        ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p)).contents,
-                        ctypes.POINTER(ctypes.c_void_p),
-                    )
-                    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
-                    release(obj)
-                except Exception:
-                    pass
+        _release_com(walker)
+        _release_com(uia)
 
     # Fallback: classic Win32 class name check
-    try:
-        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-        if hwnd:
-            buf = ctypes.create_unicode_buffer(128)
-            if user32.GetClassNameW(hwnd, buf, 128) > 0:
-                cname = buf.value.lower()
-                if any(token in cname for token in _EDITABLE_WIN32_CLASSES):
-                    return True, UIA_EDIT_CONTROL_TYPE
-    except Exception:
-        pass
-    return False, 0
+    for px, py in points:
+        if _win32_class_is_editable(px, py):
+            return (int(px), int(py)), UIA_EDIT_CONTROL_TYPE
+    return None, 0
+
+
+def is_editable_control_at(x: int, y: int) -> tuple[bool, int]:
+    """Safely check via Windows UI Automation whether physical screen point (x, y) is editable."""
+    pt, ct = find_editable_control_point([(int(x), int(y))])
+    return (pt is not None), ct
 
 
 def click_at(x: int, y: int) -> bool:

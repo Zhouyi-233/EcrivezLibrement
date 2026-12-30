@@ -29,11 +29,14 @@ def main() -> int:
     tray = AppTrayIcon(
         on_toggle=window.toggle_visibility,
         on_fullscreen=window.toggle_fullscreen,
+        on_toggle_mode=window.toggle_mode,
         on_settings=window.open_settings,
         on_quit=_quit,
         lang=config.ui_language,
+        mode=config.mode,
     )
     window.language_changed.connect(tray.update_language)
+    window.mode_changed.connect(tray.update_mode)
     window.quit_requested.connect(_quit)
     tray.show()
     window.show()

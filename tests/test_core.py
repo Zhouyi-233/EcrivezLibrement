@@ -125,3 +125,10 @@ def test_trilingual_placeholders_and_i18n() -> None:
     assert tr("fr", "placeholder_multilingual") == "Écrivez librement"
     assert tr("en", "placeholder_multilingual") == "Write freely"
     assert tr("unknown", "placeholder_multilingual") == "自由书写"
+
+
+def test_find_editable_control_point_empty() -> None:
+    from ecrivez_librement.platform.win32_input import find_editable_control_point
+
+    pt, ct = find_editable_control_point([])
+    assert pt is None and ct == 0
