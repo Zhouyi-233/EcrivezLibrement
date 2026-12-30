@@ -9,6 +9,7 @@ from dataclasses import dataclass
 MODE_MULTILINGUAL = "multilingual"
 MODE_MATH_LATEX = "math_latex"
 
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
 _FENCE_RE = re.compile(r"^```(?:[a-zA-Z0-9_-]+[ \t]*\r?\n|\r?\n)?(.*?)\r?\n?```$", re.DOTALL)
 _PREFIX_RE = re.compile(
     r"^(?:识别结果|转写结果|结果|输出|transcription|recognized\s*text|output|latex)\s*[:：]\s*",
@@ -63,10 +64,12 @@ def build_prompts(
 
 
 def clean_model_output(raw: str, mode: str, math_wrap: str = "inline") -> str:
-    """Strip chatty wrappers/code fences and apply LaTeX wrapping when requested."""
+    """Strip reasoning tags, chatty wrappers/code fences and apply LaTeX wrapping when requested."""
     text = (raw or "").strip()
     if not text:
         return ""
+
+    text = _THINK_RE.sub("", text).strip()
 
     fence_match = _FENCE_RE.match(text)
     if fence_match:

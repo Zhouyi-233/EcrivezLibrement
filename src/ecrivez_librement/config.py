@@ -12,7 +12,7 @@ from . import APP_SLUG
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     "Ollama (本地免费)": {
         "api_base_url": "http://localhost:11434/v1",
-        "model": "qwen2.5vl:3b",
+        "model": "qwen3-vl:4b",
     },
     "LM Studio (本地免费)": {
         "api_base_url": "http://localhost:1234/v1",
@@ -42,7 +42,7 @@ class AppConfig:
     provider_preset: str = "Ollama (本地免费)"
     api_base_url: str = "http://localhost:11434/v1"
     api_key: str = ""
-    model: str = "qwen2.5vl:3b"
+    model: str = "qwen3-vl:4b"
     mode: str = "multilingual"  # "multilingual" | "math_latex"
     languages_hint: str = "简体中文、法语草体（含重音符号 é/è/ê/ë/à/ç/ô/ù/œ 等）、英文"
     auto_commit: bool = True

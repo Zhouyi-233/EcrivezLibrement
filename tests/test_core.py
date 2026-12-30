@@ -80,7 +80,7 @@ def test_prompt_and_output_cleaning_multilingual() -> None:
     assert "diacritics" in sys_p
     assert "今天去买了" in user_p
 
-    raw = "```text\n识别结果：un café 很好喝\n```"
+    raw = "<think>Looks like French and Chinese cursive.</think>\n```text\n识别结果：un café 很好喝\n```"
     assert clean_model_output(raw, MODE_MULTILINGUAL) == "un café 很好喝"
 
 
