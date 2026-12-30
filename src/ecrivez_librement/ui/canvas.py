@@ -40,7 +40,9 @@ from ..platform.win32_input import (
     click_at,
     find_editable_control_point,
     inject_text,
+    minimize_no_activate,
     register_global_hotkey,
+    restore_no_activate,
     send_backspaces,
     unregister_global_hotkey,
 )
@@ -329,9 +331,10 @@ class FloatingInkWindow(QWidget):
 
         self.setWindowTitle(APP_NAME)
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinimizeButtonHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
             | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -417,7 +420,7 @@ class FloatingInkWindow(QWidget):
         top.addSpacing(4)
 
         self.hide_btn = self._make_icon_btn(create_hide_icon(), "")
-        self.hide_btn.clicked.connect(self.hide)
+        self.hide_btn.clicked.connect(self.minimize_to_taskbar)
         top.addWidget(self.hide_btn)
 
         self.fullscreen_btn = self._make_icon_btn(create_fullscreen_icon(active=False), "")
@@ -642,10 +645,12 @@ class FloatingInkWindow(QWidget):
 
     # --- Fullscreen free-writing mode ---
     def _enter_fullscreen(self) -> None:
-        if not self._is_fullscreen and self.isVisible():
+        if not self._is_fullscreen and self.isVisible() and not self.isMinimized():
             self._saved_normal_geometry = self.geometry()
         elif self._saved_normal_geometry is None:
             self._saved_normal_geometry = self.geometry()
+        if not self.isVisible() or self.isMinimized():
+            self.restore_from_taskbar()
         self._is_fullscreen = True
         self.surface.is_fullscreen = True
         self.outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -665,8 +670,6 @@ class FloatingInkWindow(QWidget):
             # bottom input fields has full vertical travel below the box.
             self.setGeometry(screen.geometry())
         self._update_card_style(busy=self._pending_jobs > 0)
-        if not self.isVisible():
-            self.show()
         apply_no_activate(int(self.winId()))
         self.surface.update()
         self._set_status(self._t("status_fullscreen_on"), color="#0284C7")
@@ -698,7 +701,7 @@ class FloatingInkWindow(QWidget):
             self._set_status(self._t("status_fullscreen_off"), color="#64748B")
 
     def toggle_fullscreen(self) -> None:
-        if not self.isVisible() or not self._is_fullscreen:
+        if not self.isVisible() or self.isMinimized() or not self._is_fullscreen:
             self._enter_fullscreen()
         else:
             # Always return to the compact floating pad instead of vanishing completely
@@ -735,12 +738,30 @@ class FloatingInkWindow(QWidget):
                 pass
         return super().nativeEvent(eventType, message)
 
-    def toggle_visibility(self) -> None:
-        if self.isVisible():
-            self.hide()
+    def minimize_to_taskbar(self) -> None:
+        """Minimize to the Windows taskbar without stealing focus so running status stays visible."""
+        if self._is_fullscreen:
+            self._exit_fullscreen(hide_window=False)
+        if IS_WINDOWS:
+            minimize_no_activate(int(self.winId()))
         else:
+            self.showMinimized()
+
+    def restore_from_taskbar(self) -> None:
+        """Restore the floating pad from taskbar without stealing focus."""
+        if not self.isVisible():
             self.show()
+        if IS_WINDOWS:
             apply_no_activate(int(self.winId()))
+            restore_no_activate(int(self.winId()))
+        else:
+            self.showNormal()
+
+    def toggle_visibility(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.minimize_to_taskbar()
+        else:
+            self.restore_from_taskbar()
 
     # --- Dragging & resizing (disabled in fullscreen) ---
     def mousePressEvent(self, event: QMouseEvent) -> None:

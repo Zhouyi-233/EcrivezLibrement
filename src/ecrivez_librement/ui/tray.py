@@ -108,8 +108,5 @@ class AppTrayIcon(QSystemTrayIcon):
         self.quit_action.setText(tr(lang, "tray_quit", app=APP_NAME))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason in (
-            QSystemTrayIcon.ActivationReason.Trigger,
-            QSystemTrayIcon.ActivationReason.DoubleClick,
-        ):
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._on_toggle()

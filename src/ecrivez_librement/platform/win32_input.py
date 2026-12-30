@@ -14,7 +14,12 @@ IS_WINDOWS = sys.platform == "win32"
 GWL_EXSTYLE = -20
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
 WS_EX_NOACTIVATE = 0x08000000
+
+# ShowWindow commands
+SW_SHOWNOACTIVATE = 4
+SW_SHOWMINNOACTIVE = 7
 
 # Window messages
 WM_MOUSEACTIVATE = 0x0021
@@ -146,6 +151,8 @@ if IS_WINDOWS:
     user32.GetWindowLongW.restype = wintypes.LONG
     user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.LONG)
     user32.SetWindowLongW.restype = wintypes.LONG
+    user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.ShowWindow.restype = wintypes.BOOL
 
     user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
     user32.RegisterHotKey.restype = wintypes.BOOL
@@ -174,13 +181,27 @@ if IS_WINDOWS:
 
 
 def apply_no_activate(hwnd: int) -> bool:
-    """Attach WS_EX_NOACTIVATE | WS_EX_TOPMOST so the canvas never steals focus."""
+    """Attach WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_APPWINDOW so the canvas stays on taskbar without stealing focus."""
     if not IS_WINDOWS or not hwnd:
         return False
     ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    new_style = ex_style | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+    new_style = (ex_style & ~WS_EX_TOOLWINDOW) | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_APPWINDOW
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
     return True
+
+
+def minimize_no_activate(hwnd: int) -> bool:
+    """Minimize window to the taskbar without stealing focus from the active app."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    return bool(user32.ShowWindow(hwnd, SW_SHOWMINNOACTIVE))
+
+
+def restore_no_activate(hwnd: int) -> bool:
+    """Restore a minimized window to its previous position without stealing focus."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    return bool(user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE))
 
 
 def register_global_hotkey(hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
