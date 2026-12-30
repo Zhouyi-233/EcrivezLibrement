@@ -63,6 +63,7 @@ DEFAULT_SCRIPTS: list[str] = ["zh_hans", "fr", "eo", "en"]
 
 @dataclass
 class AppConfig:
+    engine_type: str = "vlm"  # "vlm" | "rapidocr"
     provider_preset: str = "llama.cpp (本地 Vulkan 推荐)"
     api_base_url: str = "http://localhost:8080/v1"
     api_key: str = ""
@@ -74,6 +75,7 @@ class AppConfig:
     auto_commit: bool = True
     debounce_ms: int = 800
     right_click_submit: bool = True
+    scribble_erase: bool = True
     inject_strategy: str = "auto"  # "auto" | "unicode" | "clipboard"
     math_wrap: str = "inline"  # "inline" ($...$) | "block" ($$...$$) | "raw"
     context_enabled: bool = True

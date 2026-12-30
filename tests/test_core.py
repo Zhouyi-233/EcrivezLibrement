@@ -132,3 +132,66 @@ def test_find_editable_control_point_empty() -> None:
 
     pt, ct = find_editable_control_point([])
     assert pt is None and ct == 0
+
+
+def test_scribble_to_erase_detection_and_atomic_undo() -> None:
+    from ecrivez_librement.ink.gestures import detect_scribble_erase, is_scribble_stroke
+
+    hist = StrokeHistory()
+    # Two existing strokes forming a cross at x=100..160, y=80..140
+    s1 = Stroke()
+    s1.add_point(100, 100, 0.0)
+    s1.add_point(160, 100, 0.1)
+    s2 = Stroke()
+    s2.add_point(130, 80, 0.2)
+    s2.add_point(130, 140, 0.3)
+    # One untouched stroke far away at x=300..360
+    s3 = Stroke()
+    s3.add_point(300, 100, 0.4)
+    s3.add_point(360, 100, 0.5)
+    hist.add_stroke(s1)
+    hist.add_stroke(s2)
+    hist.add_stroke(s3)
+
+    # Normal cursive 'm' (progresses rightwards, only 2 arches -> must NOT be treated as scribble)
+    cursive_m = Stroke()
+    for i, (x, y) in enumerate([(95, 110), (105, 85), (115, 110), (125, 85), (135, 110), (145, 85), (155, 110)]):
+        cursive_m.add_point(float(x), float(y), i * 0.02)
+    assert not is_scribble_stroke(cursive_m)
+    assert detect_scribble_erase(cursive_m, hist.strokes) == []
+
+    # Deliberate back-and-forth horizontal scribble over s1 & s2 (6 passes, 5 reversals)
+    scribble = Stroke()
+    zig = [
+        (95, 92), (165, 95), (95, 103), (165, 108),
+        (95, 116), (165, 122), (95, 130),
+    ]
+    for i, (x, y) in enumerate(zig):
+        scribble.add_point(float(x), float(y), i * 0.02)
+    assert is_scribble_stroke(scribble)
+
+    hits = detect_scribble_erase(scribble, hist.strokes)
+    assert hits == [0, 1]
+
+    erased = hist.erase_indices(hits)
+    assert erased == 2
+    assert len(hist.strokes) == 1  # Only s3 remains
+
+    # Single Undo atomically restores BOTH erased strokes!
+    assert hist.undo()
+    assert len(hist.strokes) == 3
+
+
+def test_engine_router_and_phase2_config_roundtrip(tmp_path: Path) -> None:
+    from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
+    from ecrivez_librement.engines.rapid_ocr import RapidOCRBackend
+    from ecrivez_librement.engines.router import ENGINE_RAPIDOCR, ENGINE_VLM, create_backend
+
+    assert isinstance(create_backend(AppConfig(engine_type=ENGINE_VLM)), OpenAICompatibleVLMBackend)
+    assert isinstance(create_backend(AppConfig(engine_type=ENGINE_RAPIDOCR)), RapidOCRBackend)
+
+    cfg_file = tmp_path / "phase2.json"
+    save_config(AppConfig(engine_type=ENGINE_RAPIDOCR, scribble_erase=False), cfg_file)
+    loaded = load_config(cfg_file)
+    assert loaded.engine_type == ENGINE_RAPIDOCR
+    assert loaded.scribble_erase is False

@@ -44,34 +44,57 @@ def union_bbox(strokes: list[Stroke]) -> tuple[float, float, float, float] | Non
 
 
 class StrokeHistory:
-    """Manages active strokes, undo/redo, and last-submitted snapshot for rollback."""
+    """Manages active strokes, atomic undo/redo (including batch erase), and rollback snapshot."""
 
     def __init__(self) -> None:
         self.strokes: list[Stroke] = []
-        self.redo_stack: list[Stroke] = []
+        self._undo_stack: list[list[Stroke]] = []
+        self._redo_stack: list[list[Stroke]] = []
         self.last_submitted_strokes: list[Stroke] = []
+
+    @staticmethod
+    def _clone(strokes: list[Stroke]) -> list[Stroke]:
+        return [Stroke(points=list(s.points)) for s in strokes]
+
+    def _push_undo_state(self) -> None:
+        self._undo_stack.append(self._clone(self.strokes))
+        if len(self._undo_stack) > 80:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
 
     def add_stroke(self, stroke: Stroke) -> None:
         if stroke.is_empty():
             return
+        self._push_undo_state()
         self.strokes.append(stroke)
-        self.redo_stack.clear()
+
+    def erase_indices(self, indices: list[int] | set[int]) -> int:
+        """Atomically erase existing strokes at given indices so 1 Undo restores them all."""
+        idx_set = {i for i in indices if 0 <= i < len(self.strokes)}
+        if not idx_set:
+            return 0
+        self._push_undo_state()
+        self.strokes = [s for i, s in enumerate(self.strokes) if i not in idx_set]
+        return len(idx_set)
 
     def undo(self) -> bool:
-        if not self.strokes:
+        if not self._undo_stack:
             return False
-        self.redo_stack.append(self.strokes.pop())
+        self._redo_stack.append(self._clone(self.strokes))
+        self.strokes = self._undo_stack.pop()
         return True
 
     def redo(self) -> bool:
-        if not self.redo_stack:
+        if not self._redo_stack:
             return False
-        self.strokes.append(self.redo_stack.pop())
+        self._undo_stack.append(self._clone(self.strokes))
+        self.strokes = self._redo_stack.pop()
         return True
 
     def clear(self) -> None:
         self.strokes.clear()
-        self.redo_stack.clear()
+        self._undo_stack.clear()
+        self._redo_stack.clear()
 
     def has_ink(self) -> bool:
         return any(not s.is_empty() for s in self.strokes)
@@ -85,6 +108,7 @@ class StrokeHistory:
     def restore_last_submitted(self) -> bool:
         if not self.last_submitted_strokes:
             return False
-        self.strokes = [Stroke(points=list(s.points)) for s in self.last_submitted_strokes]
-        self.redo_stack.clear()
+        self.strokes = self._clone(self.last_submitted_strokes)
+        self._undo_stack.clear()
+        self._redo_stack.clear()
         return True

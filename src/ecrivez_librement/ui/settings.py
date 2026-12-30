@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..config import PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
-from ..engines.openai_vlm import OpenAICompatibleVLMBackend
+from ..engines.router import ENGINE_RAPIDOCR, ENGINE_VLM, create_backend
 from ..i18n import UI_LANGUAGES, tr
 
 
@@ -38,7 +38,7 @@ class _ConnectionTestWorker(QThread):
         self._cfg = cfg
 
     def run(self) -> None:
-        backend = OpenAICompatibleVLMBackend(self._cfg)
+        backend = create_backend(self._cfg)
         ok, msg = backend.test_connection()
         self.finished_result.emit(ok, msg)
 
@@ -73,6 +73,13 @@ class SettingsDialog(QDialog):
         ef = QFormLayout(self.engine_box)
         ef.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         ef.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+        self.lbl_engine_type = QLabel()
+        self.engine_type_combo = QComboBox()
+        self.engine_type_combo.addItem("", ENGINE_VLM)
+        self.engine_type_combo.addItem("", ENGINE_RAPIDOCR)
+        self.engine_type_combo.currentIndexChanged.connect(self._on_engine_type_changed)
+        ef.addRow(self.lbl_engine_type, self.engine_type_combo)
 
         self.lbl_preset = QLabel()
         self.preset_combo = QComboBox()
@@ -159,6 +166,10 @@ class SettingsDialog(QDialog):
         self.right_click_chk = QCheckBox()
         uf.addRow(self.lbl_right_click, self.right_click_chk)
 
+        self.lbl_scribble_erase = QLabel()
+        self.scribble_erase_chk = QCheckBox()
+        uf.addRow(self.lbl_scribble_erase, self.scribble_erase_chk)
+
         self.lbl_context = QLabel()
         self.context_chk = QCheckBox()
         uf.addRow(self.lbl_context, self.context_chk)
@@ -239,6 +250,9 @@ class SettingsDialog(QDialog):
     def _apply_translations(self) -> None:
         self.setWindowTitle(self._t("settings_title", app=APP_NAME))
         self.engine_box.setTitle(self._t("group_engine"))
+        self.lbl_engine_type.setText(self._t("lbl_engine_type"))
+        self.engine_type_combo.setItemText(0, self._t("engine_vlm"))
+        self.engine_type_combo.setItemText(1, self._t("engine_rapidocr"))
         self.lbl_preset.setText(self._t("lbl_preset"))
         self.lbl_base_url.setText(self._t("lbl_base_url"))
         self.base_url_edit.setPlaceholderText(self._t("ph_base_url"))
@@ -266,6 +280,8 @@ class SettingsDialog(QDialog):
         self.debounce_spin.setSuffix(self._t("suffix_ms"))
         self.lbl_right_click.setText(self._t("lbl_right_click"))
         self.right_click_chk.setText(self._t("chk_right_click"))
+        self.lbl_scribble_erase.setText(self._t("lbl_scribble_erase"))
+        self.scribble_erase_chk.setText(self._t("chk_scribble_erase"))
         self.lbl_context.setText(self._t("lbl_context"))
         self.context_chk.setText(self._t("chk_context"))
 
@@ -292,6 +308,12 @@ class SettingsDialog(QDialog):
         self.adjustSize()
 
     def _populate(self) -> None:
+        eng_idx = self.engine_type_combo.findData(self._config.engine_type)
+        if eng_idx >= 0:
+            self.engine_type_combo.blockSignals(True)
+            self.engine_type_combo.setCurrentIndex(eng_idx)
+            self.engine_type_combo.blockSignals(False)
+
         idx = self.preset_combo.findText(self._config.provider_preset)
         if idx >= 0:
             self.preset_combo.blockSignals(True)
@@ -319,6 +341,7 @@ class SettingsDialog(QDialog):
         self.auto_commit_chk.setChecked(self._config.auto_commit)
         self.debounce_spin.setValue(int(self._config.debounce_ms))
         self.right_click_chk.setChecked(self._config.right_click_submit)
+        self.scribble_erase_chk.setChecked(self._config.scribble_erase)
         self.context_chk.setChecked(self._config.context_enabled)
 
         m_idx = self.math_wrap_combo.findData(self._config.math_wrap)
@@ -333,6 +356,19 @@ class SettingsDialog(QDialog):
         self.fs_opacity_slider.setValue(int(round(self._config.fullscreen_opacity * 100)))
         self.fs_auto_hide_chk.setChecked(self._config.fullscreen_auto_hide)
         self.fs_click_place_chk.setChecked(self._config.fullscreen_click_to_place)
+        self._on_engine_type_changed()
+
+    def _on_engine_type_changed(self) -> None:
+        is_vlm = str(self.engine_type_combo.currentData() or ENGINE_VLM) == ENGINE_VLM
+        for w in (
+            self.preset_combo,
+            self.base_url_edit,
+            self.api_key_edit,
+            self.toggle_key_btn,
+            self.model_edit,
+            self.timeout_spin,
+        ):
+            w.setEnabled(is_vlm)
 
     def _on_ui_lang_changed(self) -> None:
         code = str(self.ui_lang_combo.currentData() or "zh")
@@ -357,6 +393,7 @@ class SettingsDialog(QDialog):
 
     def _collect_config(self) -> AppConfig:
         cfg = deepcopy(self._config)
+        cfg.engine_type = str(self.engine_type_combo.currentData() or ENGINE_VLM)
         cfg.provider_preset = self.preset_combo.currentText()
         cfg.api_base_url = self.base_url_edit.text().strip()
         cfg.api_key = self.api_key_edit.text().strip()
@@ -371,6 +408,7 @@ class SettingsDialog(QDialog):
         cfg.auto_commit = self.auto_commit_chk.isChecked()
         cfg.debounce_ms = int(self.debounce_spin.value())
         cfg.right_click_submit = self.right_click_chk.isChecked()
+        cfg.scribble_erase = self.scribble_erase_chk.isChecked()
         cfg.context_enabled = self.context_chk.isChecked()
         cfg.math_wrap = str(self.math_wrap_combo.currentData())
         cfg.inject_strategy = str(self.inject_combo.currentData())

@@ -22,8 +22,9 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..config import AppConfig, build_languages_description, save_config
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL, RecognitionResult
-from ..engines.openai_vlm import OpenAICompatibleVLMBackend
+from ..engines.router import ENGINE_RAPIDOCR, backend_display_label, create_backend
 from ..i18n import tr
+from ..ink.gestures import detect_scribble_erase
 from ..ink.renderer import render_strokes_to_png
 from ..ink.stroke import Stroke, StrokeHistory, union_bbox
 from ..platform.win32_input import (
@@ -86,7 +87,7 @@ class _RecognizeWorker(QThread):
                 self._strokes,
                 base_stroke_width=self._config.stroke_width,
             )
-            backend = OpenAICompatibleVLMBackend(self._config)
+            backend = create_backend(self._config)
             result = backend.recognize(
                 image_png=png_bytes,
                 mode=self._mode,
@@ -104,6 +105,7 @@ class InkSurface(QWidget):
 
     stroke_started = Signal()
     stroke_finished = Signal()
+    scribble_erased = Signal(int)
     quick_submit_requested = Signal()
 
     def __init__(self, config: AppConfig, parent=None) -> None:
@@ -156,6 +158,20 @@ class InkSurface(QWidget):
             self.update()
         return ok
 
+    def _finalize_stroke(self, stroke: Stroke) -> None:
+        if self.config.scribble_erase and self.history.strokes:
+            hit_r = max(12.0, float(self.config.stroke_width) * 2.8)
+            erased_idxs = detect_scribble_erase(stroke, self.history.strokes, hit_radius=hit_r)
+            if erased_idxs:
+                count = self.history.erase_indices(erased_idxs)
+                self.update()
+                if count > 0:
+                    self.scribble_erased.emit(count)
+                return
+        self.history.add_stroke(stroke)
+        self.update()
+        self.stroke_finished.emit()
+
     # --- Tablet input (Wacom / Surface Pen / Huion / XP-Pen) ---
     def tabletEvent(self, event: QTabletEvent) -> None:
         etype = event.type()
@@ -183,10 +199,9 @@ class InkSurface(QWidget):
             self._tablet_active = False
             if self._current_stroke is not None:
                 self._current_stroke.add_point(pos.x(), pos.y(), time.monotonic(), pressure)
-                self.history.add_stroke(self._current_stroke)
+                finished = self._current_stroke
                 self._current_stroke = None
-                self.update()
-                self.stroke_finished.emit()
+                self._finalize_stroke(finished)
             event.accept()
         else:
             event.ignore()
@@ -227,10 +242,9 @@ class InkSurface(QWidget):
             if self._current_stroke is not None:
                 pos = event.position()
                 self._current_stroke.add_point(pos.x(), pos.y(), time.monotonic(), 0.55)
-                self.history.add_stroke(self._current_stroke)
+                finished = self._current_stroke
                 self._current_stroke = None
-                self.update()
-                self.stroke_finished.emit()
+                self._finalize_stroke(finished)
             event.accept()
 
     def paintEvent(self, event) -> None:
@@ -458,6 +472,7 @@ class FloatingInkWindow(QWidget):
         self.surface = InkSurface(self.config, self.card)
         self.surface.stroke_started.connect(self._on_stroke_started)
         self.surface.stroke_finished.connect(self._on_stroke_finished)
+        self.surface.scribble_erased.connect(self._on_scribble_erased)
         self.surface.quick_submit_requested.connect(self.trigger_recognition)
         self.card_layout.addWidget(self.surface, stretch=1)
 
@@ -622,7 +637,7 @@ class FloatingInkWindow(QWidget):
         self._update_card_style(busy=self._pending_jobs > 0)
         self.surface.update()
 
-        if not self.config.api_base_url or not self.config.model:
+        if self.config.engine_type != ENGINE_RAPIDOCR and (not self.config.api_base_url or not self.config.model):
             self._set_status(self._t("status_setup_hint"), color="#D97706")
         else:
             self._set_status(self._t("status_ready"), color="#64748B")
@@ -633,7 +648,7 @@ class FloatingInkWindow(QWidget):
         self.surface.lang_override = lang
         self._apply_translations()
         self.surface.update()
-        if not self.config.api_base_url or not self.config.model:
+        if self.config.engine_type != ENGINE_RAPIDOCR and (not self.config.api_base_url or not self.config.model):
             self._set_status(self._t("status_setup_hint"), color="#D97706")
         elif self._is_fullscreen:
             self._set_status(self._t("status_fullscreen_on"), color="#0284C7")
@@ -841,6 +856,12 @@ class FloatingInkWindow(QWidget):
         else:
             self._set_status(self._t("status_waiting_manual"), color="#64748B")
 
+    def _on_scribble_erased(self, count: int) -> None:
+        self.debounce_timer.stop()
+        self._set_status(self._t("status_scribble_erased", count=count), color="#7C3AED")
+        if self.surface.has_ink() and self.config.auto_commit:
+            self.debounce_timer.start(max(250, int(self.config.debounce_ms)))
+
     def _on_undo_stroke(self) -> None:
         self.debounce_timer.stop()
         if self.surface.undo_stroke():
@@ -956,7 +977,7 @@ class FloatingInkWindow(QWidget):
 
         self._pending_jobs += 1
         self._update_card_style(busy=True)
-        model_label = self.config.model or self._t("model_unset")
+        model_label = backend_display_label(self.config, self._t("model_unset"))
         self._set_status(self._t("status_recognizing", model=model_label), color="#0284C7")
 
         worker = _RecognizeWorker(
@@ -1068,7 +1089,7 @@ class FloatingInkWindow(QWidget):
             self.language_changed.emit(self.config.ui_language)
             self.mode_changed.emit(self.config.mode)
             self._set_status(
-                self._t("status_saved", model=self.config.model or self._t("model_unset")),
+                self._t("status_saved", model=backend_display_label(self.config, self._t("model_unset"))),
                 color="#059669",
             )
         else:
