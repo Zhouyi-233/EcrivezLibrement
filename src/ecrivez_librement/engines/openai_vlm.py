@@ -55,16 +55,19 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         languages_hint: str = "",
         context_text: str = "",
         math_wrap: str = "inline",
+        selected_scripts: list[str] | None = None,
     ) -> RecognitionResult:
         model = self.config.model.strip()
         if not model:
             raise ValueError("尚未配置模型名称，请先在「设置」中填写视觉模型名（如 qwen2.5vl:3b）。")
 
         url = self._endpoint("/chat/completions")
+        active_scripts = self.config.selected_scripts if selected_scripts is None else selected_scripts
         system_prompt, user_prompt = build_prompts(
             mode=mode,
             languages_hint=languages_hint or build_languages_description(self.config),
             context_text=context_text,
+            selected_scripts=active_scripts,
         )
         data_url = png_bytes_to_data_url(image_png)
 

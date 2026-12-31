@@ -108,6 +108,7 @@ class _RecognizeWorker(QThread):
                 languages_hint=build_languages_description(self._config),
                 context_text=self._context_text,
                 math_wrap=self._config.math_wrap,
+                selected_scripts=self._config.selected_scripts,
             )
             self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
         except Exception as exc:

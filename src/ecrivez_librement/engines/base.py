@@ -25,12 +25,45 @@ class RecognitionResult:
     model: str
 
 
+SCRIPT_PROMPT_RULES: dict[str, str] = {
+    "zh_hans": (
+        "- Simplified Chinese (简体中文): transcribe Chinese characters into standard Simplified Chinese faithfully."
+    ),
+    "zh_hant": (
+        "- Traditional Chinese (繁體中文): transcribe Chinese characters into standard Traditional Chinese faithfully."
+    ),
+    "fr": (
+        "- French cursive & diacritics (é, è, ê, ë, à, â, ç, î, ï, ô, ù, û, ü, œ, æ): "
+        "diacritics are MANDATORY — NEVER simplify accented French words into plain ASCII even if the plain word is more frequent "
+        "(e.g. keep trema ¨: maïs ≠ mais, Noël ≠ Noel; où ≠ ou, dû ≠ du). "
+        "A single dot or tiny flick above 'i'/'j' is plain 'i'/'j', while a clear ^ hat is 'î'. "
+        "When TWO separate dots (¨) appear above a letter, choose the base letter by stroke count: "
+        "2 vertical peaks joined by a bottom U-cup (even if narrow in cursive) + ¨ = 'ü'; "
+        "1 single vertical stem + ¨ = 'ï'; curved/looped 'e' + ¨ = 'ë'. "
+        "In French cursive, a lowercase 'u' starts with a diagonal upward lead-in stroke (trait d'attaque) on the left, "
+        "curves through ONE rounded bottom U-cup to a second peak, and ends with a small bottom-right exit hook — "
+        "do NOT misread it as uppercase 'M' or 'W'."
+    ),
+    "eo": (
+        "- Esperanto (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ, Ĉ, Ĝ, Ĥ, Ĵ, Ŝ, Ŭ): strictly preserve circumflex (^) on c/g/h/j/s "
+        "and breve (˘) on u exactly as drawn; NEVER coerce Esperanto letters into French, German, or plain ASCII letters."
+    ),
+    "en": (
+        "- English: transcribe standard Latin words and letters faithfully without adding non-English diacritics."
+    ),
+    "ja": (
+        "- Japanese (日本語): faithfully preserve kanji, hiragana, katakana, dakuten (゛), and handakuten (゜) as drawn."
+    ),
+}
+
+
 def build_prompts(
     mode: str,
     languages_hint: str,
     context_text: str = "",
+    selected_scripts: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[str, str]:
-    """Build (system_prompt, user_prompt) tuned for messy cursive or math LaTeX."""
+    """Build (system_prompt, user_prompt) with strictly decoupled per-script rules."""
     if mode == MODE_MATH_LATEX:
         system_prompt = (
             "You are a precise handwritten mathematics OCR engine. "
@@ -44,26 +77,39 @@ def build_prompts(
         user_prompt = "Transcribe this handwritten math formula into strict standard LaTeX:"
         return system_prompt, user_prompt
 
-    system_prompt = (
+    enabled = [code for code in (selected_scripts or []) if code in SCRIPT_PROMPT_RULES]
+    rule_lines: list[str] = [
         "You are an exact, script-neutral multilingual handwriting transcription engine specialized in "
-        "expressive, cursive, and messy handwriting.\n"
-        "Rules:\n"
-        "1. Output ONLY the exact transcribed plain text. Zero explanation, zero commentary, zero markdown fences.\n"
-        "2. Do NOT assume a single default language; faithfully match whichever enabled script(s) appear in the ink and NEVER translate.\n"
-        "3. Diacritics are MANDATORY — NEVER simplify accented Unicode letters into plain ASCII even if the plain word is more frequent (e.g. if two dots ¨ are drawn over a letter, keep the trema: maïs ≠ mais, Noël ≠ Noel, über ≠ uber):\n"
-        "   - Distinguish circumflex (^), breve (˘), diaeresis/trema (¨), acute (´), grave (`), and cedilla (¸) strictly as drawn; a single dot or tiny flick above 'i'/'j' is plain 'i'/'j', while a clear ^ hat is 'î'.\n"
-        "   - Whenever TWO separate dots (¨) appear above a letter, ALWAYS preserve the diaeresis ¨ by stroke count: 2 vertical peaks joined by a bottom U-cup (even if narrow in cursive) + ¨ = 'ü'; 1 single vertical stem + ¨ = 'ï'; curved/looped 'e' + ¨ = 'ë'.\n"
-        "   - In French/Latin cursive, distinguish bottom-rounded cups ('u', 'v', 'w') from dotted 'i' and top-arched 'n'/'m'/'M': a lowercase French cursive 'u' starts with a diagonal upward lead-in stroke (trait d'attaque) on the left, curves through ONE rounded bottom U-cup to a second peak, and ends with a small bottom-right exit hook — do NOT misread that left entry stroke + cup + exit stroke as uppercase 'M' or 'W'.\n"
-        "   - NEVER coerce or 'autocorrect' Esperanto letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ) into French, German, or plain ASCII letters.\n"
-        "4. If the image has no legible writing, output an empty string."
-    )
+        "expressive, cursive, and messy handwriting.",
+        "Rules:",
+        "1. Output ONLY the exact transcribed plain text. Zero explanation, zero commentary, zero markdown fences.",
+        "2. Do NOT translate. Match whichever enabled script(s) appear in the ink.",
+    ]
+
+    if enabled:
+        rule_lines.append(
+            "3. STRICT SCRIPT BOUNDARY: Output ONLY characters belonging to the enabled scripts below "
+            "(plus standard digits and punctuation). NEVER invent or output special accented letters from disabled scripts."
+        )
+        rule_lines.append("Enabled script rules:")
+        for code in enabled:
+            rule_lines.append(SCRIPT_PROMPT_RULES[code])
+        rule_lines.append("4. If the image has no legible writing, output an empty string.")
+    else:
+        rule_lines.append(
+            "3. Preserve every drawn character and diacritic faithfully without coercing or translating."
+        )
+        rule_lines.append("4. If the image has no legible writing, output an empty string.")
+
+    system_prompt = "\n".join(rule_lines)
+
     parts = [f"Enabled scripts/languages: {languages_hint or 'Multilingual handwriting'}."]
     cleaned_ctx = context_text.strip()
     if cleaned_ctx:
         parts.append(
             f"Preceding text for disambiguation ONLY (do NOT repeat it in your output): {cleaned_ctx[-30:]}"
         )
-    parts.append("Transcribe the exact characters/words drawn in the image (faithfully preserving every drawn diacritic):")
+    parts.append("Transcribe the exact characters/words drawn in the image:")
     return system_prompt, "\n".join(parts)
 
 
@@ -108,6 +154,7 @@ class RecognizerBackend(ABC):
         languages_hint: str = "",
         context_text: str = "",
         math_wrap: str = "inline",
+        selected_scripts: list[str] | None = None,
     ) -> RecognitionResult:
         """Recognize handwritten ink from PNG bytes."""
 

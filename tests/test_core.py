@@ -86,9 +86,33 @@ def test_prompt_and_output_cleaning_multilingual() -> None:
         mode=MODE_MULTILINGUAL,
         languages_hint=desc,
         context_text="今天去买了",
+        selected_scripts=cfg.selected_scripts,
     )
     assert "Esperanto" in sys_p and "ï" in sys_p
     assert "今天去买了" in user_p
+
+    # Strict script decoupling: disabling Esperanto removes ALL Esperanto rules/letters
+    cfg_no_eo = AppConfig(selected_scripts=["zh_hans", "fr", "en"], languages_hint="")
+    sys_no_eo, user_no_eo = build_prompts(
+        mode=MODE_MULTILINGUAL,
+        languages_hint=build_languages_description(cfg_no_eo),
+        selected_scripts=cfg_no_eo.selected_scripts,
+    )
+    for forbidden in ("Esperanto", "ĉ", "ĝ", "ĥ", "ĵ", "ŝ", "ŭ", "breve"):
+        assert forbidden not in sys_no_eo
+        assert forbidden not in user_no_eo
+    assert "French" in sys_no_eo and "maïs" in sys_no_eo
+
+    # Disabling French removes ALL French rules while keeping zh_hans + en clean
+    cfg_zh_en = AppConfig(selected_scripts=["zh_hans", "en"], languages_hint="")
+    sys_zh_en, user_zh_en = build_prompts(
+        mode=MODE_MULTILINGUAL,
+        languages_hint=build_languages_description(cfg_zh_en),
+        selected_scripts=cfg_zh_en.selected_scripts,
+    )
+    for forbidden in ("French", "maïs", "Esperanto", "ĉ", "trait d'attaque"):
+        assert forbidden not in sys_zh_en
+        assert forbidden not in user_zh_en
 
     raw = "<think>Looks like French and Chinese cursive.</think>\n```text\n识别结果：un café 很好喝\n```"
     assert clean_model_output(raw, MODE_MULTILINGUAL) == "un café 很好喝"
@@ -211,7 +235,15 @@ def test_engine_router_extension_interface_and_legacy_fallback(tmp_path: Path) -
     assert isinstance(create_backend(AppConfig(engine_type=ENGINE_VLM)), OpenAICompatibleVLMBackend)
 
     class _DummyCustomBackend(RecognizerBackend):
-        def recognize(self, image_png, mode="multilingual", languages_hint="", context_text="", math_wrap="inline"):
+        def recognize(
+            self,
+            image_png,
+            mode="multilingual",
+            languages_hint="",
+            context_text="",
+            math_wrap="inline",
+            selected_scripts=None,
+        ):
             return RecognitionResult(text="ok", raw_text="ok", latency_ms=1.0, model="dummy")
 
         def test_connection(self):
