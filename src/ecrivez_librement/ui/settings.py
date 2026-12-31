@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME
-from ..config import PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
+from ..config import DEFAULT_PRESET_ID, PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
 from ..engines.router import ENGINE_VLM, create_backend
 from ..i18n import UI_LANGUAGES, tr
@@ -85,9 +85,10 @@ class SettingsDialog(QDialog):
 
         self.lbl_preset = QLabel()
         self.preset_combo = QComboBox()
-        for name in PROVIDER_PRESETS:
-            self.preset_combo.addItem(name)
-        self.preset_combo.currentTextChanged.connect(self._on_preset_changed)
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        for preset_id in PROVIDER_PRESETS:
+            self.preset_combo.addItem("", preset_id)
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         ef.addRow(self.lbl_preset, self.preset_combo)
 
         self.lbl_base_url = QLabel()
@@ -133,6 +134,7 @@ class SettingsDialog(QDialog):
 
         self.lbl_mode = QLabel()
         self.mode_combo = QComboBox()
+        self.mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.mode_combo.addItem("", MODE_MULTILINGUAL)
         self.mode_combo.addItem("", MODE_MATH_LATEX)
         uf.addRow(self.lbl_mode, self.mode_combo)
@@ -291,6 +293,9 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(self._t("settings_title", app=APP_NAME))
         self.engine_box.setTitle(self._t("group_engine"))
         self.lbl_preset.setText(self._t("lbl_preset"))
+        for i in range(self.preset_combo.count()):
+            pid = str(self.preset_combo.itemData(i) or "custom")
+            self.preset_combo.setItemText(i, self._t(f"preset_{pid}"))
         self.lbl_base_url.setText(self._t("lbl_base_url"))
         self.base_url_edit.setPlaceholderText(self._t("ph_base_url"))
         self.lbl_api_key.setText(self._t("lbl_api_key"))
@@ -356,7 +361,9 @@ class SettingsDialog(QDialog):
         self.adjustSize()
 
     def _populate(self) -> None:
-        idx = self.preset_combo.findText(self._config.provider_preset)
+        idx = self.preset_combo.findData(self._config.provider_preset)
+        if idx < 0:
+            idx = self.preset_combo.findData(DEFAULT_PRESET_ID)
         if idx >= 0:
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(idx)
@@ -446,8 +453,9 @@ class SettingsDialog(QDialog):
         self._apply_translations()
         self.language_preview_changed.emit(code)
 
-    def _on_preset_changed(self, name: str) -> None:
-        preset = PROVIDER_PRESETS.get(name)
+    def _on_preset_changed(self) -> None:
+        preset_id = str(self.preset_combo.currentData() or "")
+        preset = PROVIDER_PRESETS.get(preset_id)
         if not preset:
             return
         if preset["api_base_url"]:
@@ -464,7 +472,7 @@ class SettingsDialog(QDialog):
     def _collect_config(self) -> AppConfig:
         cfg = deepcopy(self._config)
         cfg.engine_type = ENGINE_VLM
-        cfg.provider_preset = self.preset_combo.currentText()
+        cfg.provider_preset = str(self.preset_combo.currentData() or DEFAULT_PRESET_ID)
         cfg.api_base_url = self.base_url_edit.text().strip()
         cfg.api_key = self.api_key_edit.text().strip()
         cfg.model = self.model_edit.text().strip()

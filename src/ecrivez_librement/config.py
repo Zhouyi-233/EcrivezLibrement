@@ -9,35 +9,47 @@ from pathlib import Path
 
 from . import APP_SLUG
 
+DEFAULT_PRESET_ID = "llama_cpp"
+
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
-    "llama.cpp (本地 Vulkan 推荐)": {
+    "llama_cpp": {
         "api_base_url": "http://localhost:8080/v1",
         "model": "qwen3.5-4b",
     },
-    "Ollama (本地免费)": {
+    "ollama": {
         "api_base_url": "http://localhost:11434/v1",
         "model": "qwen3-vl:4b",
     },
-    "LM Studio (本地免费)": {
+    "lm_studio": {
         "api_base_url": "http://localhost:1234/v1",
         "model": "qwen2.5-vl-3b-instruct",
     },
-    "硅基流动 SiliconFlow": {
+    "siliconflow": {
         "api_base_url": "https://api.siliconflow.cn/v1",
         "model": "Qwen/Qwen2.5-VL-7B-Instruct",
     },
-    "Gemini (OpenAI 兼容接口)": {
+    "gemini": {
         "api_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "model": "gemini-2.5-flash",
     },
-    "OpenAI": {
+    "openai": {
         "api_base_url": "https://api.openai.com/v1",
         "model": "gpt-4o-mini",
     },
-    "自定义 (Custom)": {
+    "custom": {
         "api_base_url": "",
         "model": "",
     },
+}
+
+LEGACY_PRESET_MAP: dict[str, str] = {
+    "llama.cpp (本地 Vulkan 推荐)": "llama_cpp",
+    "Ollama (本地免费)": "ollama",
+    "LM Studio (本地免费)": "lm_studio",
+    "硅基流动 SiliconFlow": "siliconflow",
+    "Gemini (OpenAI 兼容接口)": "gemini",
+    "OpenAI": "openai",
+    "自定义 (Custom)": "custom",
 }
 
 
@@ -64,7 +76,7 @@ DEFAULT_SCRIPTS: list[str] = ["zh_hans", "fr", "eo", "en"]
 @dataclass
 class AppConfig:
     engine_type: str = "vlm"  # Default "vlm"; extensible via engines.router.register_backend()
-    provider_preset: str = "llama.cpp (本地 Vulkan 推荐)"
+    provider_preset: str = DEFAULT_PRESET_ID
     api_base_url: str = "http://localhost:8080/v1"
     api_key: str = ""
     model: str = "qwen3.5-4b"
@@ -134,6 +146,11 @@ def load_config(path: Path | None = None) -> AppConfig:
                 filtered["languages_hint"] = ""
         if filtered.get("engine_type") == "rapidocr":
             filtered["engine_type"] = "vlm"
+        raw_preset = str(filtered.get("provider_preset", ""))
+        if raw_preset in LEGACY_PRESET_MAP:
+            filtered["provider_preset"] = LEGACY_PRESET_MAP[raw_preset]
+        elif raw_preset and raw_preset not in PROVIDER_PRESETS:
+            filtered["provider_preset"] = "custom"
         return AppConfig(**filtered)
     except Exception:
         return AppConfig()

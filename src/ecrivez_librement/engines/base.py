@@ -52,7 +52,7 @@ def build_prompts(
         "3. Pay extreme visual attention to BOTH the base letter shape AND the exact diacritic mark:\n"
         "   - Distinguish circumflex (^), breve (˘), diaeresis/trema (¨), acute (´), grave (`), and cedilla (¸) strictly as drawn.\n"
         "   - Distinguish ï (vertical stem 'i' + two dots) vs ë (curved 'e' + two dots) vs ü (U-shape 'u' + two dots) strictly by the drawn base letter.\n"
-        "   - In French/Latin cursive, distinguish bottom-rounded cups ('u', 'v', 'w' — note cursive 'u' often has a lead-in upstroke & exit tail and NO dot above it) from dotted 'i' and top-arched 'n'/'m'/'M'.\n"
+        "   - In French/Latin cursive, distinguish bottom-rounded cups ('u', 'v', 'w') from dotted 'i' and top-arched 'n'/'m'/'M': a lowercase French cursive 'u' starts with a diagonal upward lead-in stroke (trait d'attaque) on the left, curves through ONE rounded bottom U-cup to a second peak, and ends with a small bottom-right exit hook — do NOT misread that left entry stroke + cup + exit stroke as uppercase 'M' or 'W'.\n"
         "   - NEVER coerce or 'autocorrect' Esperanto letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ) into French, German, or plain ASCII letters.\n"
         "4. If the image has no legible writing, output an empty string."
     )

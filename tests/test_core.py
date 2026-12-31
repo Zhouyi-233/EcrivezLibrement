@@ -225,11 +225,19 @@ def test_engine_router_extension_interface_and_legacy_fallback(tmp_path: Path) -
     finally:
         unregister_backend("custom_plugin")
 
-    # Legacy configs that stored "rapidocr" cleanly fall back to VLM
+    # Legacy configs that stored "rapidocr" or Chinese preset titles migrate cleanly
     cfg_file = tmp_path / "legacy_rapidocr.json"
-    save_config(AppConfig(engine_type="rapidocr", scribble_erase=False), cfg_file)
+    save_config(
+        AppConfig(
+            engine_type="rapidocr",
+            provider_preset="llama.cpp (本地 Vulkan 推荐)",
+            scribble_erase=False,
+        ),
+        cfg_file,
+    )
     loaded = load_config(cfg_file)
     assert loaded.engine_type == ENGINE_VLM
+    assert loaded.provider_preset == "llama_cpp"
     assert loaded.scribble_erase is False
     assert isinstance(create_backend(loaded), OpenAICompatibleVLMBackend)
 
