@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ecrivez-librement"
-version = "1.0.0"
+version = "1.0.1"
 description = "Open-source Windows floating AI handwriting input bridge for multilingual cursive, messy handwriting, and LaTeX math."
 readme = "README.md"
 license = "MIT"
