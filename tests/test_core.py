@@ -440,6 +440,29 @@ def test_online_diaeresis_detection_and_anti_merge_rendering() -> None:
     ]
     assert detect_diaeresis_pairs(hover_pair) == []
 
+    # 5c. Non-adjacent dots exercise StrokePoint.t timestamp window (<= 1.2s passes, > 1.2s rejects)
+    def _st(pts, t0):
+        st = Stroke()
+        for i, (x, y) in enumerate(pts):
+            st.add_point(float(x), float(y), t0 + i * 0.015, 0.55)
+        return st
+
+    non_adj_close = [
+        _st([(84, 130), (88, 180), (104, 190), (122, 178), (126, 130)], 0.5),
+        _st([(98, 104)], 1.0),  # dot 1 (idx 1)
+        _st([(150, 130), (150, 188)], 1.2),  # intervening body stroke (idx 2)
+        _st([(112, 104)], 1.5),  # dot 2 (idx 3, gap=0.5s <= 1.2s)
+    ]
+    assert detect_diaeresis_pairs(non_adj_close) == [(1, 3)]
+
+    non_adj_far = [
+        _st([(84, 130), (88, 180), (104, 190), (122, 178), (126, 130)], 0.5),
+        _st([(98, 104)], 1.0),  # dot 1 (idx 1)
+        _st([(150, 130), (150, 188)], 2.0),  # intervening body stroke (idx 2)
+        _st([(112, 104)], 3.5),  # dot 2 (idx 3, gap=2.5s > 1.2s)
+    ]
+    assert detect_diaeresis_pairs(non_adj_far) == []
+
     # 6. Anti-merge rendering keeps crisp white gap between ultra-tight dots & injects visual hint cleanly
     tight_u = [
         _s([(84, 130), (88, 180), (104, 190), (122, 178), (126, 130)]),

@@ -362,8 +362,8 @@ def _strokes_order_or_time_close(
         return True
     if not stroke_a.points or not stroke_b.points:
         return False
-    a0, a1 = stroke_a.points[0].timestamp, stroke_a.points[-1].timestamp
-    b0, b1 = stroke_b.points[0].timestamp, stroke_b.points[-1].timestamp
+    a0, a1 = stroke_a.points[0].t, stroke_a.points[-1].t
+    b0, b1 = stroke_b.points[0].t, stroke_b.points[-1].t
     if a0 <= 0.0 or b0 <= 0.0:
         return False
     gap = max(0.0, max(a0, b0) - min(a1, b1))
