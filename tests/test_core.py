@@ -372,7 +372,7 @@ def test_online_diaeresis_detection_and_anti_merge_rendering() -> None:
     ]
     assert detect_diaeresis_pairs(midi) == []
 
-    # 5. 'ici' (two 'i' dots separated by full letter 'c') -> NOT detected
+    # 5. 'ici' & 'finir' (two separate 'i' dots) -> NOT detected
     ici = [
         _s([(80, 135), (80, 180)]),
         _s([(80, 112)]),
@@ -381,6 +381,42 @@ def test_online_diaeresis_detection_and_anti_merge_rendering() -> None:
         _s([(150, 112)]),
     ]
     assert detect_diaeresis_pairs(ici) == []
+
+    finir = [
+        _s([(55, 102), (44, 104), (42, 135), (42, 185)]),  # f
+        _s([(34, 140), (58, 140)]),  # f bar
+        _s([(74, 135), (74, 180)]),  # first i
+        _s([(74, 112)]),  # first i dot (idx 3)
+        _s([(90, 180), (96, 138), (106, 180), (116, 138), (124, 180)]),  # n
+        _s([(138, 135), (138, 180)]),  # second i
+        _s([(138, 112)]),  # second i dot (idx 6, non-adjacent & wide gap)
+        _s([(154, 138), (154, 180), (168, 140)]),  # r
+    ]
+    assert detect_diaeresis_pairs(finir) == []
+
+    # 5b. Steeply tilted dots (> 25 deg), touching body stem, and hover-pressure noise -> NOT detected
+    tilted_dots = [
+        _s([(100, 124), (100, 190)]),
+        _s([(92, 102)]),
+        _s([(106, 90)]),  # dy=12, dx=14 -> 40.6 deg > 25 deg
+    ]
+    assert detect_diaeresis_pairs(tilted_dots) == []
+
+    touching_stem = [
+        _s([(100, 100), (100, 190)]),
+        _s([(100, 100)]),  # touches body stem directly
+        _s([(114, 100)]),
+    ]
+    assert detect_diaeresis_pairs(touching_stem) == []
+
+    hover_noise = Stroke()
+    hover_noise.add_point(92.0, 96.0, 10.0, 0.02)  # ultra-light hover pressure < 0.08
+    hover_pair = [
+        _s([(100, 124), (100, 190)]),
+        hover_noise,
+        _s([(110, 96)]),
+    ]
+    assert detect_diaeresis_pairs(hover_pair) == []
 
     # 6. Anti-merge rendering keeps crisp white gap between ultra-tight dots & injects visual hint cleanly
     tight_u = [

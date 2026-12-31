@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import tempfile
 import time
 from collections import deque
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
@@ -132,6 +134,22 @@ class _RecognizeWorker(QThread):
                 selected_scripts=self._config.selected_scripts,
                 visual_hints=visual_hints or None,
             )
+            try:
+                log_line = (
+                    f"[{datetime.now().strftime('%H:%M:%S')}] "
+                    f"mode={self._mode} has_diaeresis={bool(diaeresis_pairs)} "
+                    f"pairs={diaeresis_pairs} latency={result.latency_ms:.0f}ms "
+                    f"text={result.text!r}\n"
+                )
+                sys.stderr.write(log_line)
+                log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
+                if log_path.exists() and log_path.stat().st_size > 65536:
+                    tail = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-80:]
+                    log_path.write_text("\n".join(tail) + "\n", encoding="utf-8")
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(log_line)
+            except Exception:
+                pass
             self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
         except Exception as exc:
             self.failed.emit(str(exc), self._strokes)

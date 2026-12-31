@@ -297,9 +297,12 @@ def detect_scribble_erase(
 
 
 def is_dot_like_stroke(stroke: Stroke, ref_height: float) -> bool:
-    """Return True if a stroke is a small pen tap / dot (1-point or tiny micro-dab)."""
+    """Return True if a stroke is a deliberate small pen tap / dot (filtering ultra-light hover noise)."""
     bbox = stroke.bbox()
-    if bbox is None:
+    if bbox is None or not stroke.points:
+        return False
+    max_pressure = max(p.pressure for p in stroke.points)
+    if max_pressure < 0.08:
         return False
     w = bbox[2] - bbox[0]
     h = bbox[3] - bbox[1]
@@ -311,14 +314,71 @@ def is_dot_like_stroke(stroke: Stroke, ref_height: float) -> bool:
     return length <= max(26.0, 0.34 * ref_height)
 
 
+def _dot_touches_body(
+    dot_stroke: Stroke,
+    body_strokes: list[Stroke],
+    touch_tol: float = 2.0,
+) -> bool:
+    """Return True if a dot stroke touches or intersects any body stroke."""
+    d_box = dot_stroke.bbox()
+    if d_box is None:
+        return False
+    tol_sq = touch_tol * touch_tol
+    d_pts = [(p.x, p.y) for p in dot_stroke.points]
+
+    for body in body_strokes:
+        b_box = body.bbox()
+        if b_box is None or not _boxes_overlap(d_box, b_box, touch_tol):
+            continue
+        b_pts = [(p.x, p.y) for p in body.points]
+        if not b_pts:
+            continue
+        if len(b_pts) == 1:
+            bx, by = b_pts[0]
+            if any((dx - bx) ** 2 + (dy - by) ** 2 <= tol_sq for dx, dy in d_pts):
+                return True
+            continue
+        for dx, dy in d_pts:
+            for j in range(len(b_pts) - 1):
+                if (
+                    _point_to_segment_dist_sq(
+                        dx, dy, b_pts[j][0], b_pts[j][1], b_pts[j + 1][0], b_pts[j + 1][1]
+                    )
+                    <= tol_sq
+                ):
+                    return True
+    return False
+
+
+def _strokes_order_or_time_close(
+    idx_a: int,
+    stroke_a: Stroke,
+    idx_b: int,
+    stroke_b: Stroke,
+    max_gap_sec: float = 1.2,
+) -> bool:
+    """Return True if two dot strokes are consecutive in stroke order or drawn within `max_gap_sec`."""
+    if abs(idx_a - idx_b) == 1:
+        return True
+    if not stroke_a.points or not stroke_b.points:
+        return False
+    a0, a1 = stroke_a.points[0].timestamp, stroke_a.points[-1].timestamp
+    b0, b1 = stroke_b.points[0].timestamp, stroke_b.points[-1].timestamp
+    if a0 <= 0.0 or b0 <= 0.0:
+        return False
+    gap = max(0.0, max(a0, b0) - min(a1, b1))
+    return gap <= max_gap_sec
+
+
 def detect_diaeresis_pairs(strokes: list[Stroke]) -> list[tuple[int, int]]:
     """Detect horizontal floating double-dot pairs (diaeresis/trema ¨) above letter bodies.
 
-    Returns sorted list of (left_idx, right_idx) stroke indices.
-    Guards against:
-      - Separate 'i' dots in words like 'ici', 'midi', 'fini' (spacing + intervening ascenders)
-      - Long slanted strokes (e.g. Chinese 撇/捺) via strict dot-size thresholds
-      - Tall neighboring letters (e.g. 'f' in 'naïf', 'N'/'l' in 'Noël') via local X-slice height
+    Requires ALL 5 constraints simultaneously to prevent false triggers on 'mais'/'finir'/'midi'/'ici':
+      1. Dot-like stroke (small bbox, non-hover pressure, similar size, strictly detached from body ink)
+      2. Tight horizontal proximity: 0.06 * H <= dx <= 0.36 * H
+      3. Level height & low tilt: dy <= 0.15 * H, tilt angle < 25 deg, floating in upper zone
+      4. Underlying body support directly below midpoint (py > dot_bottom_y) without intervening ascender
+      5. Stroke sequence adjacency (|i - j| == 1) or short time interval (<= 1.2s)
     """
     if len(strokes) < 3:
         return []
@@ -334,17 +394,25 @@ def detect_diaeresis_pairs(strokes: list[Stroke]) -> list[tuple[int, int]]:
     if total_h < 18.0:
         return []
 
-    dot_indices: list[int] = []
+    raw_dot_indices: list[int] = []
     body_indices: list[int] = []
     for idx, stroke in enumerate(strokes):
         if boxes[idx] is None:
             continue
         if is_dot_like_stroke(stroke, total_h):
-            dot_indices.append(idx)
+            raw_dot_indices.append(idx)
         else:
             body_indices.append(idx)
 
-    if len(dot_indices) < 2 or not body_indices:
+    if len(raw_dot_indices) < 2 or not body_indices:
+        return []
+
+    body_strokes = [strokes[bi] for bi in body_indices]
+    # Constraint 1: dots must be strictly floating (must NOT touch or intersect any body stroke)
+    dot_indices = [
+        di for di in raw_dot_indices if not _dot_touches_body(strokes[di], body_strokes, touch_tol=2.0)
+    ]
+    if len(dot_indices) < 2:
         return []
 
     body_pts: list[tuple[float, float]] = []
@@ -358,33 +426,49 @@ def detect_diaeresis_pairs(strokes: list[Stroke]) -> list[tuple[int, int]]:
     body_max_y = max(y for _, y in body_pts)
     body_h = max(24.0, body_max_y - body_min_y)
 
-    # Precompute dot centers
-    dot_info: list[tuple[int, float, float]] = []
+    # Precompute dot centers & visual sizes
+    dot_info: list[tuple[int, float, float, float]] = []
     for di in dot_indices:
         b = boxes[di]
         assert b is not None
-        dot_info.append((di, (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5))
+        sz = max(3.0, math.hypot(b[2] - b[0], b[3] - b[1]))
+        dot_info.append((di, (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5, sz))
     dot_info.sort(key=lambda item: item[1])
 
+    max_tilt_tan = math.tan(math.radians(25.0))  # ~0.4663
     pairs: list[tuple[int, int]] = []
     used: set[int] = set()
 
     for a_pos in range(len(dot_info)):
-        li, lx, ly = dot_info[a_pos]
+        li, lx, ly, lsz = dot_info[a_pos]
         if li in used:
             continue
         best_match: tuple[float, int] | None = None
         for b_pos in range(a_pos + 1, len(dot_info)):
-            ri, rx, ry = dot_info[b_pos]
+            ri, rx, ry, rsz = dot_info[b_pos]
             if ri in used:
                 continue
+
+            # Constraint 2: tight horizontal proximity
             dx = rx - lx
             if dx < max(4.0, 0.06 * body_h):
                 continue
-            if dx > max(36.0, 0.44 * body_h):
+            if dx > max(28.0, 0.36 * body_h):
                 break
+
+            # Constraint 1 (size parity): reject pairing a tiny speck with a long dash
+            if max(lsz, rsz) > 2.6 * min(lsz, rsz) + 4.0:
+                continue
+
+            # Constraint 3: level height & tilt angle < 25 deg
             dy = abs(ry - ly)
-            if dy > max(10.0, 0.20 * body_h):
+            if dy > max(8.0, 0.15 * body_h):
+                continue
+            if dy >= dx * max_tilt_tan:
+                continue
+
+            # Constraint 5: consecutive in stroke order or drawn within 1.2s
+            if not _strokes_order_or_time_close(li, strokes[li], ri, strokes[ri], max_gap_sec=1.2):
                 continue
 
             # Reject if a tall body stem (like 'd', 'l', 't' in 'midi'/'lit') rises between the two dots
@@ -398,25 +482,25 @@ def detect_diaeresis_pairs(strokes: list[Stroke]) -> list[tuple[int, int]]:
             if has_intervening_ascender:
                 continue
 
-            # Check local letter body directly beneath the pair (handles tall neighbors like 'f' in 'naïf'
-            # as well as hollow open-top letters like 'ü' where peaks sit on either side of the cup)
+            # Constraint 4: underlying letter body directly below mid_x (handles tall neighbors like 'f'
+            # in 'naïf' as well as hollow open-top letters like 'ü' where peaks sit on either side)
             mid_x = 0.5 * (lx + rx)
             x_win = max(24.0, 0.42 * body_h, 0.75 * dx + 10.0)
-            local_ys = [py for px, py in body_pts if abs(px - mid_x) <= x_win]
-            if not local_ys:
+            local_below_ys = [
+                py for px, py in body_pts if abs(px - mid_x) <= x_win and py > dot_bottom_y
+            ]
+            if not local_below_ys:
                 continue
-            local_top = min(local_ys)
-            local_bot = max(local_ys)
+            local_top = min(local_below_ys)
+            local_bot = max(local_below_ys)
             local_h = max(24.0, local_bot - local_top)
 
-            # Both dots must float above (or at the very top of) the local letter body, within reach
-            if dot_bottom_y > local_top + 0.18 * local_h:
-                continue
-            if local_top - dot_bottom_y > max(48.0, 0.78 * local_h):
+            # Both dots must float in the upper zone above the underlying letter body, within reach
+            if local_top - dot_bottom_y > max(46.0, 0.75 * local_h):
                 continue
 
-            # Also guard dx against local letter height (prevents 'ici' wide-gap two 'i' dots)
-            if dx > max(34.0, 0.58 * local_h):
+            # Also guard dx against local letter height (prevents 'ici'/'finir' wide-gap two 'i' dots)
+            if dx > max(28.0, 0.45 * local_h):
                 continue
 
             score = dx + dy * 1.5
