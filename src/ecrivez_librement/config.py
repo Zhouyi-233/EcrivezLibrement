@@ -80,6 +80,7 @@ class AppConfig:
     api_base_url: str = "http://localhost:1234/v1"
     api_key: str = ""
     model: str = "qwen3.5-4b"
+    llama_cpp_dir: str = ""
     ui_language: str = "zh"  # "zh" | "fr" | "en"
     mode: str = "multilingual"  # "multilingual" | "math_latex"
     selected_scripts: list[str] = field(default_factory=lambda: list(DEFAULT_SCRIPTS))

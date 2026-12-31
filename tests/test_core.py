@@ -638,3 +638,85 @@ def test_forbidden_script_guard_retry_and_gbnf_grammar(monkeypatch: pytest.Monke
     res_math = llama_backend.recognize(b"\x89PNG\r\n\x1a\nfake", mode=MODE_MATH_LATEX)
     assert res_math.text == r"$\frac{1}{2}$"
     assert "grammar" not in sent_payloads[0]
+
+
+def test_llama_cpp_ctl_model_scan_args_and_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from ecrivez_librement.engines import llama_cpp_ctl as ctl
+
+    # Create mock llama.cpp directory with nested unsloth models and split shards
+    exe = tmp_path / ctl._SERVER_EXE_NAME
+    exe.write_bytes(b"MZ")
+    m4_dir = tmp_path / "models" / "unsloth" / "Qwen3.5-4B"
+    m4_dir.mkdir(parents=True)
+    (m4_dir / "Qwen3.5-4B-UD-Q6_K_XL.gguf").write_bytes(b"0" * 1024)
+    (m4_dir / "mmproj-BF16.gguf").write_bytes(b"0" * 256)
+    (m4_dir / "mmproj-F16.gguf").write_bytes(b"0" * 512)
+
+    m_split_dir = tmp_path / "models" / "TextOnly-7B"
+    m_split_dir.mkdir(parents=True)
+    (m_split_dir / "TextOnly-7B-00001-of-00002.gguf").write_bytes(b"0" * 512)
+    (m_split_dir / "TextOnly-7B-00002-of-00002.gguf").write_bytes(b"0" * 512)
+
+    assert ctl.detect_llama_cpp_dir(str(tmp_path)) == tmp_path
+    models = ctl.scan_local_models(tmp_path)
+    assert len(models) == 2
+    # Vision model sorted first and prefers mmproj-F16 over mmproj-BF16
+    assert models[0].display_name == "Qwen3.5-4B"
+    assert models[0].alias == "qwen3.5-4b"
+    assert models[0].has_vision is True
+    assert models[0].mmproj_path is not None and models[0].mmproj_path.name == "mmproj-F16.gguf"
+    assert models[1].display_name == "TextOnly-7B"
+    assert models[1].has_vision is False
+
+    args = ctl.build_llama_server_args(tmp_path, models[0], port=8080, ctx_size=2048)
+    assert "--mmproj" in args and "--reasoning" in args and "off" in args
+    assert "--alias" in args and "qwen3.5-4b" in args and "8080" in args
+
+    # Mock status probe: running
+    class _FakeResp:
+        def __init__(self, code: int, body: dict | None = None) -> None:
+            self.status_code = code
+            self._body = body or {}
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeClient:
+        def __init__(self, mapping: dict[str, _FakeResp]) -> None:
+            self._mapping = mapping
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url: str):
+            return self._mapping[url]
+
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: _FakeClient(
+            {
+                "http://127.0.0.1:8080/health": _FakeResp(200, {"status": "ok"}),
+                "http://127.0.0.1:8080/v1/models": _FakeResp(200, {"data": [{"id": "qwen3.5-9b"}]}),
+            }
+        ),
+    )
+    st = ctl.get_llama_server_status(8080)
+    assert st.state == "running" and st.active_model == "qwen3.5-9b"
+
+    # Mock status probe: 503 loading
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: _FakeClient({"http://127.0.0.1:8080/health": _FakeResp(503)}),
+    )
+    assert ctl.get_llama_server_status(8080).state == "loading"
+
+    # Config roundtrip for llama_cpp_dir
+    cfg_file = tmp_path / "cfg.json"
+    save_config(AppConfig(llama_cpp_dir=str(tmp_path)), cfg_file)
+    assert load_config(cfg_file).llama_cpp_dir == str(tmp_path)
