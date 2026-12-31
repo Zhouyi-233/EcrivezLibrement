@@ -70,10 +70,23 @@ _REFUSAL_META_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+# Multi-line/verbose VLM meta-refusal phrases that echo our system prompt instead of transcribing
+_VERBOSE_REFUSAL_MARKERS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:not\s+part\s+of|outside)\s+the\s+enabled\s+scripts\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:per\s+the\s+rules|according\s+to\s+the\s+rules)\b.{0,40}\boutput\s+(?:nothing|an?\s+empty\s+string)\b",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(r"\b(?:i\s+must|should)\s+output\s+(?:nothing|an?\s+empty\s+string)\b", re.IGNORECASE),
+)
+
+
 def is_refusal_or_empty_meta(text: str) -> bool:
     """Return True if model output is an OCR refusal / blank-image / prompt-echo meta-message."""
     cleaned = (text or "").strip()
     if not cleaned:
+        return True
+    if any(pat.search(cleaned) for pat in _VERBOSE_REFUSAL_MARKERS):
         return True
     if len(cleaned) > 160 or "\n" in cleaned:
         return False

@@ -28,8 +28,13 @@ WM_ACTIVATE = 0x0006
 WM_MOUSEACTIVATE = 0x0021
 WM_CHAR = 0x0102
 WM_SYSCHAR = 0x0106
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+MK_LBUTTON = 0x0001
 MA_NOACTIVATE = 3
 WM_HOTKEY = 0x0312
+GA_ROOT = 2
 
 # Hotkey modifiers
 MOD_ALT = 0x0001
@@ -172,6 +177,18 @@ if IS_WINDOWS:
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.WindowFromPoint.argtypes = (wintypes.POINT,)
     user32.WindowFromPoint.restype = wintypes.HWND
+    user32.ScreenToClient.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+    user32.ScreenToClient.restype = wintypes.BOOL
+    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user32.PostMessageW.restype = wintypes.BOOL
+    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetParent.argtypes = (wintypes.HWND,)
+    user32.GetParent.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.BOOL)
+    user32.AttachThreadInput.restype = wintypes.BOOL
     user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     user32.GetClassNameW.restype = ctypes.c_int
 
@@ -214,6 +231,8 @@ if IS_WINDOWS:
     kernel32.GlobalUnlock.restype = wintypes.BOOL
     kernel32.GlobalFree.argtypes = (wintypes.HGLOBAL,)
     kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    kernel32.GetCurrentThreadId.argtypes = ()
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
 
 TOGGLE_WINDOW_MESSAGE_NAME = "EcrivezLibrement_ToggleWindow_v1"
@@ -619,35 +638,79 @@ def _physical_to_virtual_desktop_abs(
     return max(0, min(65535, dx)), max(0, min(65535, dy))
 
 
-def click_at(x: int, y: int) -> bool:
-    """Reliably move cursor to physical coordinates (x, y) across multi-monitor setups and click.
+def _make_lparam(x: int, y: int) -> int:
+    """Pack signed 16-bit client coordinates (x, y) into a Win32 LPARAM."""
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
 
-    Uses both SetCursorPos and MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK with brief inter-event
-    delays so Chromium/Electron editors (e.g. Obsidian, VS Code, Chrome) always process hover/hit-test
-    and reposition the text caret instead of dropping 0ms synthetic down+up clicks.
+
+def _activate_window_no_mouse(root_hwnd: int) -> bool:
+    """Bring `root_hwnd` to foreground without moving or clicking the hardware cursor."""
+    if not IS_WINDOWS or not root_hwnd:
+        return False
+    fg = int(user32.GetForegroundWindow() or 0)
+    if fg == root_hwnd:
+        return True
+    if user32.SetForegroundWindow(wintypes.HWND(root_hwnd)):
+        if int(user32.GetForegroundWindow() or 0) == root_hwnd:
+            return True
+    cur_tid = int(kernel32.GetCurrentThreadId())
+    fg_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(fg), None)) if fg else 0
+    attached = False
+    try:
+        if fg_tid and fg_tid != cur_tid:
+            attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        user32.SetForegroundWindow(wintypes.HWND(root_hwnd))
+    finally:
+        if attached:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    return int(user32.GetForegroundWindow() or 0) == root_hwnd
+
+
+def click_at(x: int, y: int) -> bool:
+    """Click physical screen coordinates (x, y) reliably even while a stylus hovers over a tablet.
+
+    Primary path: send WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP via PostMessageW directly to the
+    target window in client coordinates. Because this bypasses the global hardware mouse pointer,
+    a hovering stylus (133-266Hz HID pointer hijack) can never steal or drag the click away.
+
+    Fallback path: if the target HWND cannot be messaged or activated directly, fall back to an
+    atomic 0ms SetCursorPos + SendInput([LEFTDOWN, LEFTUP]).
     """
     if not IS_WINDOWS:
         return False
     px, py = int(x), int(y)
-    vx = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
-    vy = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
-    vw = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
-    vh = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
-    abs_x, abs_y = _physical_to_virtual_desktop_abs(px, py, vx, vy, vw, vh)
+    hwnd = int(user32.WindowFromPoint(wintypes.POINT(px, py)) or 0)
+    if hwnd:
+        buf = ctypes.create_unicode_buffer(128)
+        if (
+            user32.GetClassNameW(wintypes.HWND(hwnd), buf, 128) > 0
+            and "intermediate d3d" in buf.value.lower()
+        ):
+            parent = int(user32.GetParent(wintypes.HWND(hwnd)) or 0)
+            if parent:
+                hwnd = parent
+        root_hwnd = int(user32.GetAncestor(wintypes.HWND(hwnd), GA_ROOT) or hwnd)
+        if _activate_window_no_mouse(root_hwnd):
+            pt = wintypes.POINT(px, py)
+            if user32.ScreenToClient(wintypes.HWND(hwnd), ctypes.byref(pt)):
+                lparam = _make_lparam(pt.x, pt.y)
+                user32.PostMessageW(wintypes.HWND(hwnd), WM_MOUSEMOVE, 0, lparam)
+                ok_down = bool(
+                    user32.PostMessageW(wintypes.HWND(hwnd), WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+                )
+                time.sleep(0.015)
+                ok_up = bool(user32.PostMessageW(wintypes.HWND(hwnd), WM_LBUTTONUP, 0, lparam))
+                if ok_down and ok_up:
+                    return True
 
-    abs_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
-    user32.SetCursorPos(px, py)
-    if not _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=abs_x, dy=abs_y, dwFlags=abs_move))]):
+    # Fallback: atomic single-call SendInput with 0ms gap so hovering pens have minimal hijack window
+    if not user32.SetCursorPos(px, py):
         return False
-    time.sleep(0.02)
-    if not _send_inputs(
-        [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=abs_x, dy=abs_y, dwFlags=abs_move | MOUSEEVENTF_LEFTDOWN))]
-    ):
-        return False
-    time.sleep(0.025)
-    return _send_inputs(
-        [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=abs_x, dy=abs_y, dwFlags=abs_move | MOUSEEVENTF_LEFTUP))]
-    )
+    events = [
+        INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)),
+        INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP)),
+    ]
+    return _send_inputs(events)
 
 
 def inject_text(text: str, strategy: str = "auto") -> bool:

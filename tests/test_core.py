@@ -1023,6 +1023,11 @@ def test_refusal_meta_output_filtered_and_single_dot_guard() -> None:
         "图片中没有文字",
         "无法识别",
         "Aucun texte lisible.",
+        (
+            "The image contains a single handwritten character: the Greek capital letter Sigma (uppercase).\n\n"
+            "It is not part of the enabled scripts (Simplified Chinese, French, English). "
+            "Therefore, per the rules, I must output nothing."
+        ),
     ]
     for msg in refusals:
         assert clean_model_output(msg, MODE_MULTILINGUAL) == "", f"Failed to filter: {msg!r}"
@@ -1047,7 +1052,10 @@ def test_refusal_meta_output_filtered_and_single_dot_guard() -> None:
 
 
 def test_virtual_desktop_abs_mapping_and_clipboard_fallback_i18n() -> None:
-    from ecrivez_librement.platform.win32_input import _physical_to_virtual_desktop_abs
+    from ecrivez_librement.platform.win32_input import _make_lparam, _physical_to_virtual_desktop_abs
+
+    assert _make_lparam(300, 25) == ((25 << 16) | 300)
+    assert _make_lparam(-10, 5) == ((5 << 16) | (0xFFFF & -10))
 
     # Dual-monitor right-extended setup: 2560x1440 + 1920x1080 -> virtual desktop (0, 0, 4480, 1440)
     ax, ay = _physical_to_virtual_desktop_abs(3480, 310, 0, 0, 4480, 1440)
