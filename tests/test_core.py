@@ -1128,3 +1128,23 @@ def test_virtual_desktop_abs_mapping_and_clipboard_fallback_i18n() -> None:
     assert "剪贴板" in tr("zh", "status_committed_skipped_click", ms="100", preview="hi")
     assert "presse-papiers" in tr("fr", "status_committed_skipped_click", ms="100", preview="hi")
     assert "clipboard" in tr("en", "status_committed_skipped_click", ms="100", preview="hi").lower()
+
+
+def test_engine_errors_localized_across_zh_fr_en() -> None:
+    from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
+
+    # Missing model error adapts to ui_language (zh / fr / en)
+    for lang, expected_substr in (
+        ("zh", "模型名称"),
+        ("fr", "Nom du modèle"),
+        ("en", "Model name is empty"),
+    ):
+        backend = OpenAICompatibleVLMBackend(AppConfig(ui_language=lang, model=""))
+        with pytest.raises(ValueError, match=expected_substr):
+            backend.recognize(b"\x89PNG\r\n\x1a\nfake")
+
+    # Missing Base URL in test_connection() also localizes cleanly
+    ok_fr, msg_fr = OpenAICompatibleVLMBackend(AppConfig(ui_language="fr", api_base_url="")).test_connection()
+    assert not ok_fr and "API Base URL" in msg_fr and "Paramètres" in msg_fr
+    ok_en, msg_en = OpenAICompatibleVLMBackend(AppConfig(ui_language="en", api_base_url="")).test_connection()
+    assert not ok_en and "Settings" in msg_en

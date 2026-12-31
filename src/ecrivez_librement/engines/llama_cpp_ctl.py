@@ -18,6 +18,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
+
+from ..i18n import tr
 from PIL import Image, ImageDraw
 
 from ..ink.renderer import png_bytes_to_data_url
@@ -458,13 +460,14 @@ def start_llama_server(
     model: LocalLlamaModel,
     port: int = 8080,
     ctx_size: int = 2048,
+    lang: str = "zh",
 ) -> tuple[bool, str]:
     """Stop any existing llama-server and spawn a detached instance for the chosen model."""
     exe = llama_dir / _SERVER_EXE_NAME
     if not exe.is_file():
-        return False, f"未找到 {_SERVER_EXE_NAME}：{exe}"
+        return False, tr(lang, "err_llama_exe_missing", exe_name=_SERVER_EXE_NAME, path=exe)
     if not model.gguf_path.is_file():
-        return False, f"模型文件不存在：{model.gguf_path}"
+        return False, tr(lang, "err_llama_model_missing", path=model.gguf_path)
 
     # Always stop previous instance first to prevent dual-model GPU VRAM OOM
     if is_llama_server_process_running():

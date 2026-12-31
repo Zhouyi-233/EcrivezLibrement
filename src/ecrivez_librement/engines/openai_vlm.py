@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ..config import AppConfig
+from ..i18n import tr
 from ..ink.renderer import png_bytes_to_data_url
 from ..platform.win32_secret import DPAPI_PREFIX
 from .base import (
@@ -79,10 +80,13 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             _ENDPOINT_COMPAT_CACHE[key] = state
         return state
 
+    def _t(self, key: str, **kwargs: object) -> str:
+        return tr(self.config.ui_language, key, **kwargs)
+
     def _endpoint(self, suffix: str) -> str:
         base = self.config.api_base_url.strip().rstrip("/")
         if not base:
-            raise ValueError("尚未配置 API Base URL，请点击右上角「设置」填写本地 Ollama 地址或云端接口。")
+            raise ValueError(self._t("err_no_base_url"))
         if base.endswith("/chat/completions"):
             if suffix == "/chat/completions":
                 return base
@@ -187,7 +191,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
     ) -> RecognitionResult:
         model = self.config.model.strip()
         if not model:
-            raise ValueError("尚未配置模型名称，请先在「设置」中填写视觉模型名（如 qwen2.5vl:3b）。")
+            raise ValueError(self._t("err_no_model"))
 
         url = self._endpoint("/chat/completions")
         active_scripts = self.config.selected_scripts if selected_scripts is None else selected_scripts
@@ -274,15 +278,11 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                         else:
                             cleaned = ""
         except httpx.ConnectError as exc:
-            raise RuntimeError(
-                f"无法连接接口 ({url})。若使用本地 LM Studio / llama.cpp / Ollama，请先确认服务已启动。"
-            ) from exc
+            raise RuntimeError(self._t("err_connect", url=url)) from exc
         except httpx.TimeoutException as exc:
-            raise RuntimeError(
-                f"识别超时（>{self.config.timeout_sec:.0f}s）。若为 LM Studio JIT 首次冷加载或大模型启动，请稍后重试或在设置中调大超时。"
-            ) from exc
+            raise RuntimeError(self._t("err_timeout", timeout=f"{self.config.timeout_sec:.0f}")) from exc
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"网络请求失败：{exc}") from exc
+            raise RuntimeError(self._t("err_network", detail=exc)) from exc
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return RecognitionResult(
@@ -316,9 +316,14 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                     sample = ", ".join(model_ids[:5])
                     return (
                         True,
-                        f"接口连通正常（{elapsed:.0f}ms），但模型列表中未见「{target}」。可用示例：{sample}",
+                        self._t(
+                            "conn_ok_model_missing",
+                            ms=f"{elapsed:.0f}",
+                            target=target,
+                            sample=sample,
+                        ),
                     )
-                return True, f"连接成功！（{elapsed:.0f}ms，检测到 {len(model_ids)} 个可用模型）"
+                return True, self._t("conn_ok_models", ms=f"{elapsed:.0f}", count=len(model_ids))
             if resp.status_code in (401, 403):
                 return False, self._format_http_error(resp)
             # Some providers disable /models; fallback to lightweight ping via /chat/completions
@@ -335,14 +340,14 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                 )
             elapsed = (time.perf_counter() - t0) * 1000.0
             if ping.status_code == 200:
-                return True, f"连接成功！（chat/completions 响应 {elapsed:.0f}ms）"
+                return True, self._t("conn_ok_chat", ms=f"{elapsed:.0f}")
             return False, self._format_http_error(ping)
         except httpx.ConnectError:
-            return False, f"无法连接到 {self.config.api_base_url}，请检查地址或确认本地 Ollama / LM Studio 已运行。"
+            return False, self._t("conn_err_connect", url=self.config.api_base_url)
         except httpx.TimeoutException:
-            return False, "连接超时，请检查网络、代理或服务状态。"
+            return False, self._t("conn_err_timeout")
         except Exception as exc:
-            return False, f"测试失败：{exc}"
+            return False, self._t("conn_err_failed", detail=exc)
 
     @staticmethod
     def _extract_content(data: dict[str, Any]) -> str:
@@ -380,9 +385,9 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             detail = detail.replace(secret, "***")
 
         if resp.status_code == 401:
-            return f"认证失败 (401)：请检查 API Key 是否正确。{detail}"
+            return self._t("err_http_401", detail=detail)
         if resp.status_code == 404:
-            return f"接口或模型不存在 (404)：请检查 Base URL 与模型名称。{detail}"
+            return self._t("err_http_404", detail=detail)
         if resp.status_code == 429:
-            return f"请求频率受限或额度不足 (429)。{detail}"
-        return f"接口返回错误 ({resp.status_code})：{detail}"
+            return self._t("err_http_429", detail=detail)
+        return self._t("err_http_generic", code=resp.status_code, detail=detail)

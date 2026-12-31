@@ -194,6 +194,7 @@ class _LlamaActionWorker(QThread):
         model: LocalLlamaModel | None = None,
         port: int = 8080,
         ctx_size: int = 2048,
+        lang: str = "zh",
     ) -> None:
         super().__init__()
         self._action = action
@@ -201,6 +202,7 @@ class _LlamaActionWorker(QThread):
         self._model = model
         self._port = port
         self._ctx_size = ctx_size
+        self._lang = lang
 
     def run(self) -> None:
         if self._action == "stop":
@@ -215,6 +217,7 @@ class _LlamaActionWorker(QThread):
             self._model,
             port=self._port,
             ctx_size=self._ctx_size,
+            lang=self._lang,
         )
         self.action_done.emit("start", ok, msg)
 
@@ -1073,6 +1076,7 @@ class SettingsDialog(QDialog):
             model=model,
             port=port,
             ctx_size=ctx_size,
+            lang=self._lang(),
         )
         self._llama_action_worker.action_done.connect(self._on_llama_action_done)
         self._llama_action_worker.start()
