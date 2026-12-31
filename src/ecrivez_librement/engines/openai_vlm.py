@@ -14,8 +14,11 @@ from .base import (
     MODE_MULTILINGUAL,
     RecognitionResult,
     RecognizerBackend,
+    build_allowed_gbnf_grammar,
     build_prompts,
+    build_script_correction_prompt,
     clean_model_output,
+    find_forbidden_script_chars,
 )
 
 
@@ -23,6 +26,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self._reasoning_effort_unsupported = False
+        self._grammar_unsupported = False
 
     def _endpoint(self, suffix: str) -> str:
         base = self.config.api_base_url.strip().rstrip("/")
@@ -53,6 +57,36 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         parsed = urlparse(url)
         return self._is_local_url(url) and parsed.port == 1234
 
+    def _should_use_gbnf_grammar(self, url: str, mode: str) -> bool:
+        if self._grammar_unsupported or mode != MODE_MULTILINGUAL:
+            return False
+        if self.config.provider_preset == "llama_cpp":
+            return True
+        parsed = urlparse(url)
+        return self._is_local_url(url) and parsed.port == 8080
+
+    def _post_with_compat_fallback(
+        self,
+        client: httpx.Client,
+        url: str,
+        payload: dict[str, Any],
+    ) -> httpx.Response:
+        resp = client.post(url, headers=self._headers(), json=payload)
+        if resp.status_code != 400:
+            return resp
+        has_reasoning = "reasoning_effort" in payload
+        has_grammar = "grammar" in payload
+        if not (has_reasoning or has_grammar):
+            return resp
+        fallback_payload = dict(payload)
+        if has_grammar:
+            self._grammar_unsupported = True
+            fallback_payload.pop("grammar", None)
+        if has_reasoning:
+            self._reasoning_effort_unsupported = True
+            fallback_payload.pop("reasoning_effort", None)
+        return client.post(url, headers=self._headers(), json=fallback_payload)
+
     def _make_client(self, url: str, timeout: float) -> httpx.Client:
         # Bypass Windows system HTTP proxy (Clash/v2ray/etc.) for local servers
         return httpx.Client(timeout=timeout, trust_env=not self._is_local_url(url))
@@ -73,6 +107,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
 
         url = self._endpoint("/chat/completions")
         active_scripts = self.config.selected_scripts if selected_scripts is None else selected_scripts
+        custom_hint = (self.config.languages_hint or "").strip()
         system_prompt, user_prompt = build_prompts(
             mode=mode,
             languages_hint=languages_hint or build_languages_description(self.config),
@@ -82,36 +117,72 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         )
         data_url = png_bytes_to_data_url(image_png)
 
-        payload: dict[str, Any] = {
-            "model": model,
-            "temperature": 0.0,
-            "max_tokens": 512,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": data_url}},
-                        {"type": "text", "text": user_prompt},
-                    ],
-                },
-            ],
-        }
-
-        sent_reasoning_effort = self._should_disable_reasoning(url)
-        if sent_reasoning_effort:
-            # LM Studio 0.4.x + Qwen3.5: disable CoT reasoning to avoid ~15x latency & empty content
-            payload["reasoning_effort"] = "none"
+        def _build_payload(prompt_text: str) -> dict[str, Any]:
+            body: dict[str, Any] = {
+                "model": model,
+                "temperature": 0.0,
+                "max_tokens": 512,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                            {"type": "text", "text": prompt_text},
+                        ],
+                    },
+                ],
+            }
+            if self._should_disable_reasoning(url):
+                # LM Studio 0.4.x + Qwen3.5: disable CoT reasoning to avoid ~15x latency & empty content
+                body["reasoning_effort"] = "none"
+            if self._should_use_gbnf_grammar(url, mode):
+                grammar = build_allowed_gbnf_grammar(active_scripts, custom_hint)
+                if grammar:
+                    body["grammar"] = grammar
+            return body
 
         t0 = time.perf_counter()
         try:
             with self._make_client(url, self.config.timeout_sec) as client:
-                resp = client.post(url, headers=self._headers(), json=payload)
-                if resp.status_code == 400 and sent_reasoning_effort:
-                    self._reasoning_effort_unsupported = True
-                    fallback_payload = dict(payload)
-                    fallback_payload.pop("reasoning_effort", None)
-                    resp = client.post(url, headers=self._headers(), json=fallback_payload)
+                resp = self._post_with_compat_fallback(client, url, _build_payload(user_prompt))
+                if resp.status_code >= 400:
+                    raise RuntimeError(self._format_http_error(resp))
+
+                data = resp.json()
+                raw_text = self._extract_content(data)
+                cleaned = clean_model_output(raw_text, mode=mode, math_wrap=math_wrap)
+
+                # Universal forbidden-script guard (protects LM Studio / Ollama / Cloud BYOK
+                # from emitting disabled scripts like Russian Cyrillic on French cursive)
+                if mode == MODE_MULTILINGUAL and cleaned:
+                    forbidden = find_forbidden_script_chars(cleaned, active_scripts, custom_hint)
+                    if forbidden:
+                        retry_prompt = build_script_correction_prompt(
+                            bad_text=cleaned,
+                            forbidden_chars=forbidden,
+                            selected_scripts=active_scripts,
+                            visual_hints=visual_hints,
+                        )
+                        retry_resp = self._post_with_compat_fallback(
+                            client, url, _build_payload(retry_prompt)
+                        )
+                        if retry_resp.status_code < 400:
+                            retry_raw = self._extract_content(retry_resp.json())
+                            retry_cleaned = clean_model_output(
+                                retry_raw, mode=mode, math_wrap=math_wrap
+                            )
+                            if not find_forbidden_script_chars(
+                                retry_cleaned, active_scripts, custom_hint
+                            ):
+                                raw_text = retry_raw
+                                cleaned = retry_cleaned
+                            else:
+                                # Hard safety net: never inject disabled-script garbage into user doc
+                                raw_text = retry_raw
+                                cleaned = ""
+                        else:
+                            cleaned = ""
         except httpx.ConnectError as exc:
             raise RuntimeError(
                 f"无法连接接口 ({url})。若使用本地 LM Studio / llama.cpp / Ollama，请先确认服务已启动。"
@@ -124,12 +195,6 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             raise RuntimeError(f"网络请求失败：{exc}") from exc
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        if resp.status_code >= 400:
-            raise RuntimeError(self._format_http_error(resp))
-
-        data = resp.json()
-        raw_text = self._extract_content(data)
-        cleaned = clean_model_output(raw_text, mode=mode, math_wrap=math_wrap)
         return RecognitionResult(
             text=cleaned,
             raw_text=raw_text,

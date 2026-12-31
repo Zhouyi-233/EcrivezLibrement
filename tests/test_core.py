@@ -533,3 +533,108 @@ def test_lm_studio_defaults_and_reasoning_effort_payload(monkeypatch: pytest.Mon
     )
     backend_cloud.recognize(b"\x89PNG\r\n\x1a\nfake")
     assert "reasoning_effort" not in sent_payloads[0]
+
+
+def test_forbidden_script_guard_retry_and_gbnf_grammar(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ecrivez_librement.engines.base import (
+        build_allowed_gbnf_grammar,
+        find_forbidden_script_chars,
+    )
+    from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
+
+    # 1. Script detector catches Cyrillic, unchecked Esperanto, unchecked Kana, unchecked CJK
+    assert find_forbidden_script_chars("几个 maïs ü ï œ «» 123!", ["zh_hans", "fr", "en"]) == []
+    assert find_forbidden_script_chars("речь", ["zh_hans", "fr", "en"]) == ["р", "е", "ч", "ь"]
+    assert find_forbidden_script_chars("ĉu ĝi", ["zh_hans", "fr", "en"]) == ["ĉ", "ĝ"]
+    assert find_forbidden_script_chars("ĉu ĝi", ["eo", "en"]) == []
+    assert find_forbidden_script_chars("あいう", ["zh_hans", "fr", "en"]) == ["あ", "い", "う"]
+    assert find_forbidden_script_chars("あいう", ["ja"]) == []
+    assert find_forbidden_script_chars("中文", ["fr", "en"]) == ["中", "文"]
+    # Custom languages_hint disables strict guard so user-requested extra scripts pass freely
+    assert find_forbidden_script_chars("речь", ["zh_hans", "fr", "en"], custom_languages_hint="Russian") == []
+
+    # 2. GBNF grammar builder
+    g_fr_zh = build_allowed_gbnf_grammar(["zh_hans", "fr", "en"])
+    assert g_fr_zh is not None and r"\u00C0-\u00FF" in g_fr_zh and r"\u4E00-\u9FFF" in g_fr_zh
+    assert r"\u0108" not in g_fr_zh
+    g_eo = build_allowed_gbnf_grammar(["eo"])
+    assert g_eo is not None and r"\u0108" in g_eo and r"\u4E00-\u9FFF" not in g_eo
+    assert build_allowed_gbnf_grammar(["zh_hans", "fr"], custom_languages_hint="Russian") is None
+
+    # 3. LM Studio backend retries once on Cyrillic and returns clean French result
+    sent_payloads: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str) -> None:
+            self.status_code = status_code
+            self._body = {"choices": [{"message": {"content": text}}]}
+            self.text = str(self._body)
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeClient:
+        def __init__(self, responses: list[_FakeResp]) -> None:
+            self._responses = responses
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            sent_payloads.append(dict(json or {}))
+            return self._responses.pop(0)
+
+    lm_cfg = AppConfig(provider_preset="lm_studio", selected_scripts=["zh_hans", "fr", "en"])
+    lm_backend = OpenAICompatibleVLMBackend(lm_cfg)
+    monkeypatch.setattr(
+        lm_backend,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, "речь"), _FakeResp(200, "peur")]),
+    )
+    res = lm_backend.recognize(b"\x89PNG\r\n\x1a\nfake", selected_scripts=["zh_hans", "fr", "en"])
+    assert res.text == "peur"
+    assert len(sent_payloads) == 2
+    assert "grammar" not in sent_payloads[0]  # LM Studio does not use raw grammar field
+    retry_user_text = sent_payloads[1]["messages"][1]["content"][1]["text"]
+    assert "Cyrillic" in retry_user_text and "French cursive" in retry_user_text
+
+    # 4. Hard safety net: if retry STILL emits Cyrillic, return empty string (never inject Russian!)
+    sent_payloads.clear()
+    monkeypatch.setattr(
+        lm_backend,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, "реша"), _FakeResp(200, "речь")]),
+    )
+    res_blocked = lm_backend.recognize(b"\x89PNG\r\n\x1a\nfake", selected_scripts=["zh_hans", "fr", "en"])
+    assert res_blocked.text == ""
+    assert len(sent_payloads) == 2
+
+    # 5. Standalone llama.cpp preset sends GBNF grammar in multilingual mode, skips in math mode
+    sent_payloads.clear()
+    llama_cfg = AppConfig(
+        provider_preset="llama_cpp",
+        api_base_url="http://localhost:8080/v1",
+        selected_scripts=["zh_hans", "fr", "en"],
+    )
+    llama_backend = OpenAICompatibleVLMBackend(llama_cfg)
+    monkeypatch.setattr(
+        llama_backend,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, "peur")]),
+    )
+    res_llama = llama_backend.recognize(b"\x89PNG\r\n\x1a\nfake", mode=MODE_MULTILINGUAL)
+    assert res_llama.text == "peur"
+    assert "grammar" in sent_payloads[0]
+
+    sent_payloads.clear()
+    monkeypatch.setattr(
+        llama_backend,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, r"\frac{1}{2}")]),
+    )
+    res_math = llama_backend.recognize(b"\x89PNG\r\n\x1a\nfake", mode=MODE_MATH_LATEX)
+    assert res_math.text == r"$\frac{1}{2}$"
+    assert "grammar" not in sent_payloads[0]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -39,6 +40,167 @@ DIAERESIS_VISUAL_HINT = (
     "Hint: Two horizontal dots (¨) were drawn above a letter. "
     "If Latin, keep the diaeresis (ï, ë, ü; e.g., maïs, Noël) and do not simplify to plain ASCII."
 )
+
+_ESPERANTO_EXTRA_CHARS = frozenset("ĈĉĜĝĤĥĴĵŜŝŬŭ")
+_FRENCH_LATIN_EXTRA_CHARS = frozenset(
+    "ÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ"
+)
+
+
+def _is_cyrillic(ch: str) -> bool:
+    cp = ord(ch)
+    return (0x0400 <= cp <= 0x052F) or (0x2DE0 <= cp <= 0x2DFF) or (0xA640 <= cp <= 0xA69F)
+
+
+def _is_cjk_hanzi(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        (0x3400 <= cp <= 0x4DBF)
+        or (0x4E00 <= cp <= 0x9FFF)
+        or (0xF900 <= cp <= 0xFAFF)
+    )
+
+
+def _is_kana(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        (0x3040 <= cp <= 0x309F)
+        or (0x30A0 <= cp <= 0x30FF)
+        or (0x31F0 <= cp <= 0x31FF)
+        or (0xFF65 <= cp <= 0xFF9F)
+    )
+
+
+def _is_ascii_latin(ch: str) -> bool:
+    cp = ord(ch)
+    return (0x41 <= cp <= 0x5A) or (0x61 <= cp <= 0x7A)
+
+
+def find_forbidden_script_chars(
+    text: str,
+    selected_scripts: list[str] | tuple[str, ...] | None,
+    custom_languages_hint: str = "",
+) -> list[str]:
+    """Return unique letters in `text` that belong to scripts not enabled by the user.
+
+    Disabled automatically when `custom_languages_hint` is non-empty (user opted into
+    custom languages) or when `selected_scripts` is empty.
+    """
+    if not text or (custom_languages_hint or "").strip():
+        return []
+    enabled = {code for code in (selected_scripts or []) if code in SCRIPT_PROMPT_LABELS}
+    if not enabled:
+        return []
+
+    allow_cjk = bool(enabled & {"zh_hans", "zh_hant", "ja"})
+    allow_kana = "ja" in enabled
+    allow_fr = "fr" in enabled
+    allow_eo = "eo" in enabled
+
+    forbidden: list[str] = []
+    seen: set[str] = set()
+    for ch in text:
+        if ch in seen:
+            continue
+        cat = unicodedata.category(ch)
+        if not cat.startswith("L"):
+            # Digits, punctuation, whitespace, math/currency symbols are always allowed
+            continue
+
+        allowed = False
+        if _is_ascii_latin(ch):
+            # Basic ASCII letters stay allowed even in Chinese-only mode (e.g., OK / AI / cm)
+            allowed = True
+        elif ch in _ESPERANTO_EXTRA_CHARS:
+            allowed = allow_eo
+        elif ch in _FRENCH_LATIN_EXTRA_CHARS:
+            allowed = allow_fr
+        elif _is_cjk_hanzi(ch):
+            allowed = allow_cjk
+        elif _is_kana(ch):
+            allowed = allow_kana
+        else:
+            # Any other script letter (Cyrillic, Arabic, Greek, Hangul, Thai, Vietnamese, etc.)
+            allowed = False
+
+        if not allowed:
+            seen.add(ch)
+            forbidden.append(ch)
+    return forbidden
+
+
+def build_script_correction_prompt(
+    bad_text: str,
+    forbidden_chars: list[str],
+    selected_scripts: list[str] | tuple[str, ...] | None,
+    visual_hints: list[str] | tuple[str, ...] | None = None,
+) -> str:
+    """Build a single-turn corrective user prompt that breaks wrong-script anchoring."""
+    enabled = [code for code in (selected_scripts or []) if code in SCRIPT_PROMPT_LABELS]
+    enabled_desc = ", ".join(SCRIPT_PROMPT_LABELS[c] for c in enabled) or "enabled scripts"
+    has_cyrillic = any(_is_cyrillic(ch) for ch in forbidden_chars)
+    sample_bad = (bad_text or "").strip()[:24]
+
+    parts: list[str] = []
+    if has_cyrillic:
+        msg = (
+            f"CRITICAL CORRECTION: '{sample_bad}' uses forbidden Cyrillic/Russian letters. "
+            "Russian/Cyrillic is NOT enabled. "
+        )
+        if "fr" in enabled:
+            msg += (
+                "Re-read these exact handwritten strokes strictly as French/English Latin cursive "
+                "(note: French cursive p/e/u/r often resemble Russian р/е/ш/ч)"
+            )
+            if "zh_hans" in enabled or "zh_hant" in enabled:
+                msg += " or Chinese"
+            msg += ". "
+        else:
+            msg += f"Re-read the strokes strictly within: {enabled_desc}. "
+        msg += "NEVER output Cyrillic letters. Output ONLY valid characters from the enabled scripts:"
+        parts.append(msg)
+    else:
+        bad_chars_str = "".join(forbidden_chars[:8])
+        parts.append(
+            f"CRITICAL CORRECTION: '{sample_bad}' contains forbidden characters ({bad_chars_str}) "
+            f"outside the enabled scripts ({enabled_desc}). "
+            "Re-transcribe the exact strokes strictly using ONLY characters from the enabled scripts:"
+        )
+
+    if visual_hints:
+        for hint in visual_hints:
+            h_clean = (hint or "").strip()
+            if h_clean:
+                parts.append(h_clean)
+    return "\n".join(parts)
+
+
+def build_allowed_gbnf_grammar(
+    selected_scripts: list[str] | tuple[str, ...] | None,
+    custom_languages_hint: str = "",
+) -> str | None:
+    """Build a llama.cpp GBNF whitelist grammar matching enabled scripts (or None if unrestricted)."""
+    if (custom_languages_hint or "").strip():
+        return None
+    enabled = {code for code in (selected_scripts or []) if code in SCRIPT_PROMPT_LABELS}
+    if not enabled:
+        return None
+
+    # Always allow newline, basic printable ASCII, common typographic punctuation & Euro/degree signs
+    ranges = [
+        r"\x0A\x20-\x7E",
+        r"\u00A0\u00AB\u00B0\u00BB\u2010-\u2026\u20AC",
+    ]
+    if "fr" in enabled:
+        ranges.append(r"\u00C0-\u00FF\u0152\u0153\u0178")
+    if "eo" in enabled:
+        ranges.append(r"\u0108\u0109\u011C\u011D\u0124\u0125\u0134\u0135\u015C\u015D\u016C\u016D")
+    if enabled & {"zh_hans", "zh_hant", "ja"}:
+        ranges.append(r"\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF00-\uFFEF")
+    if "ja" in enabled:
+        ranges.append(r"\u3040-\u30FF\u31F0-\u31FF")
+
+    return f"root ::= [{''.join(ranges)}]*"
 
 
 def build_prompts(
