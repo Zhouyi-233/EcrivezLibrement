@@ -314,6 +314,21 @@ def is_dot_like_stroke(stroke: Stroke, ref_height: float) -> bool:
     return length <= max(26.0, 0.34 * ref_height)
 
 
+def is_single_tiny_dot(strokes: list[Stroke]) -> bool:
+    """Return True if the entire canvas submission is just one tiny isolated pen tap / dot."""
+    non_empty = [s for s in strokes if not s.is_empty()]
+    if len(non_empty) != 1:
+        return False
+    stroke = non_empty[0]
+    bbox = stroke.bbox()
+    if bbox is None:
+        return False
+    if (bbox[2] - bbox[0]) > 18.0 or (bbox[3] - bbox[1]) > 18.0:
+        return False
+    pts = [(p.x, p.y) for p in stroke.points]
+    return _path_length(pts) <= 32.0
+
+
 def _dot_touches_body(
     dot_stroke: Stroke,
     body_strokes: list[Stroke],

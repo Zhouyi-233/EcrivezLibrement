@@ -17,6 +17,73 @@ _PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+# VLM refusal / prompt-echo / blank-image meta-responses that must NEVER be injected into user apps
+_REFUSAL_META_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Exact empty/blank placeholders (never match bare words like "empty"/"none"/"blank")
+    re.compile(r'^(?:""|\'\'|``|\(\s*\)|\[\s*\])$'),
+    re.compile(
+        r"^[\(\[\<]\s*(?:empty(?:\s+string)?|blank(?:\s+image)?|no\s+(?:legible\s+)?(?:text|writing|handwriting)|unreadable|illegible|nothing)\s*[\)\]\>]$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:output\s+an?\s+)?empty\s+string\.?$", re.IGNORECASE),
+    # English OCR refusal / no-legible-writing replies (including echoes of system prompt rule 4)
+    re.compile(
+        r"^(?:there\s+(?:is|are)\s+)?no\s+"
+        r"(?:legible\s+|readable\s+|recognizable\s+|visible\s+|handwritten\s+|clear\s+)?"
+        r"(?:writing|text|handwriting|characters?|content|words?|formula|math|equation|expression)"
+        r"(?:\s+(?:is|was|are|were))?"
+        r"(?:\s+(?:present|found|detected|visible|recognizable|legible|readable|shown))?"
+        r"(?:\s+in\s+(?:the|this)\s+image)?\s*[.!。]?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:the|this)\s+image\s+"
+        r"(?:is\s+(?:blank|empty)|(?:contains?|has|shows?)\s+no\s+"
+        r"(?:legible\s+|readable\s+|recognizable\s+|visible\s+|handwritten\s+)?"
+        r"(?:writing|text|handwriting|characters?|content|formula|equation))"
+        r"[^.!?\n]{0,40}[.!。]?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:(?:i\s+)?(?:cannot|can't|am\s+unable\s+to|could\s+not)|unable\s+to)\s+"
+        r"(?:read|recognize|transcribe|decipher|identify|detect)\s+"
+        r"(?:any\s+|the\s+|this\s+)?(?:legible\s+|readable\s+|handwritten\s+)?"
+        r"(?:writing|text|handwriting|characters?|formula|equation|image)"
+        r"[^.!?\n]{0,40}[.!。]?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^nothing\s+to\s+(?:transcribe|read|recognize)\.?$", re.IGNORECASE),
+    # Chinese OCR refusal / blank-image replies
+    re.compile(
+        r"^(?:图片中|图像中|图中)?(?:没有|无)(?:检测到|发现|识别到)?(?:任何)?"
+        r"(?:可读|可识别|清晰|有效)?(?:的)?(?:手写)?(?:文字|字迹|内容|公式|文本)[。！!.?？]?$"
+    ),
+    re.compile(
+        r"^(?:空白图片|空白图像|空字符串|无法识别(?:该|此)?(?:图片|图像|内容|字迹|文字|公式)?)[。！!.?？]?$"
+    ),
+    # French OCR refusal replies
+    re.compile(
+        r"^(?:il\s+n['’]y\s+a\s+)?(?:aucun\s+texte|aucune\s+écriture)\s+"
+        r"(?:lisible|détectée?|présente?|reconnaissable)(?:\s+n['’]est\s+présente?)?\.?$",
+        re.IGNORECASE,
+    ),
+)
+
+
+def is_refusal_or_empty_meta(text: str) -> bool:
+    """Return True if model output is an OCR refusal / blank-image / prompt-echo meta-message."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    if len(cleaned) > 160 or "\n" in cleaned:
+        return False
+    # Strip a single pair of surrounding quotes if the model wrapped its own refusal
+    if len(cleaned) >= 4 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        inner = cleaned[1:-1].strip()
+        if any(pat.match(inner) for pat in _REFUSAL_META_PATTERNS):
+            return True
+    return any(pat.match(cleaned) for pat in _REFUSAL_META_PATTERNS)
+
 
 @dataclass
 class RecognitionResult:
@@ -219,7 +286,8 @@ def build_prompts(
             "1. Output ONLY the raw LaTeX expression.\n"
             "2. Do NOT include markdown code fences, explanations, or surrounding prose.\n"
             "3. ALWAYS use standard LaTeX backslash commands (\\frac, \\sqrt, \\pm, \\int, \\sum, \\lim, \\sin, \\cos, \\log, \\ln, \\infty, \\pi, \\to, etc.) — NEVER output Unicode shortcuts (√, ±, ∫, ², π) and NEVER omit the leading backslash on operators like \\lim.\n"
-            "4. Preserve mathematical symbols, fractions, integrals, limits, subscripts, and superscripts faithfully."
+            "4. Preserve mathematical symbols, fractions, integrals, limits, subscripts, and superscripts faithfully.\n"
+            "5. If no legible formula is present, output literally nothing (0 characters) — NEVER write explanatory sentences."
         )
         user_prompt = "Transcribe this handwritten math formula into strict standard LaTeX:"
         return system_prompt, user_prompt
@@ -246,7 +314,7 @@ def build_prompts(
             "1. Output ONLY the transcribed text. No markdown, quotes, or explanations.",
             "2. Do NOT translate. Output ONLY characters from the enabled scripts (plus digits and punctuation).",
             rule_3,
-            "4. If no legible writing is present, output an empty string.",
+            "4. If the image is blank or has no legible text, output literally nothing (0 characters). NEVER write sentences like 'No legible writing is present'.",
             f"Enabled scripts: {enabled_scripts_line}",
         ]
     )
@@ -279,6 +347,9 @@ def clean_model_output(raw: str, mode: str, math_wrap: str = "inline") -> str:
         text = fence_match.group(1).strip()
 
     text = _PREFIX_RE.sub("", text).strip()
+
+    if is_refusal_or_empty_meta(text):
+        return ""
 
     if mode == MODE_MATH_LATEX:
         # Normalize any delimiters the model may have emitted before applying user preference

@@ -1001,3 +1001,46 @@ def test_multichannel_compat_gemini_ollama_and_openai_reasoning(monkeypatch: pyt
     assert oai_b.recognize(b"\x89PNG\r\n\x1a\nfake").text == "ok"
     assert len(sent) == 1
     assert "max_completion_tokens" in sent[0] and "temperature" not in sent[0]
+
+
+def test_refusal_meta_output_filtered_and_single_dot_guard() -> None:
+    from ecrivez_librement.ink.gestures import is_single_tiny_dot
+
+    refusals = [
+        "No legible writing is present.",
+        "no legible text is present",
+        "There is no legible writing in the image.",
+        "The image is blank.",
+        "The image contains no text.",
+        "I cannot read the handwriting.",
+        "Unable to recognize any text.",
+        "Nothing to transcribe.",
+        "Empty string.",
+        "[empty]",
+        "(blank)",
+        '""',
+        "没有可识别的文字。",
+        "图片中没有文字",
+        "无法识别",
+        "Aucun texte lisible.",
+    ]
+    for msg in refusals:
+        assert clean_model_output(msg, MODE_MULTILINGUAL) == "", f"Failed to filter: {msg!r}"
+        assert clean_model_output(msg, MODE_MATH_LATEX, "inline") == "", f"Math failed: {msg!r}"
+
+    # Must NEVER falsely filter legitimate user-written words or punctuation
+    valid_words = ["empty", "none", "blank", "no", "no problem", "nothing", "无法", "没有", ".", "。"]
+    for word in valid_words:
+        assert clean_model_output(word, MODE_MULTILINGUAL) == word
+
+    # Single tiny dot detection
+    dot = Stroke()
+    dot.add_point(100.0, 100.0, 1.0, 0.5)
+    dot.add_point(102.0, 103.0, 1.02, 0.5)
+    assert is_single_tiny_dot([dot])
+
+    line = Stroke()
+    line.add_point(100.0, 100.0, 1.0, 0.5)
+    line.add_point(160.0, 100.0, 1.1, 0.5)
+    assert not is_single_tiny_dot([line])
+    assert not is_single_tiny_dot([dot, dot])

@@ -33,7 +33,7 @@ from ..engines.base import (
 )
 from ..engines.router import backend_display_label, create_backend
 from ..i18n import tr
-from ..ink.gestures import detect_diaeresis_pairs, detect_scribble_erase
+from ..ink.gestures import detect_diaeresis_pairs, detect_scribble_erase, is_single_tiny_dot
 from ..ink.renderer import render_strokes_to_png
 from ..ink.stroke import Stroke, StrokeHistory, union_bbox
 from ..platform.win32_input import (
@@ -134,6 +134,12 @@ class _RecognizeWorker(QThread):
                 selected_scripts=self._config.selected_scripts,
                 visual_hints=visual_hints or None,
             )
+            # Guard against VLM captioning hallucinations on an accidental single tiny pen tap
+            # (keeps deliberate single-char punctuation like '.' or '。', blocks multi-word prose)
+            if self._mode == MODE_MULTILINGUAL and result.text and is_single_tiny_dot(self._strokes):
+                stripped_out = result.text.strip()
+                if len(stripped_out) > 3 or any(ch.isspace() for ch in stripped_out):
+                    result.text = ""
             try:
                 log_line = (
                     f"[{datetime.now().strftime('%H:%M:%S')}] "
