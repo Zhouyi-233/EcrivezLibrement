@@ -81,6 +81,8 @@ class AppConfig:
     api_key: str = ""
     model: str = "qwen3.5-4b"
     llama_cpp_dir: str = ""
+    llama_cpp_port: int = 8080
+    llama_cpp_ctx_size: int = 2048
     ui_language: str = "zh"  # "zh" | "fr" | "en"
     mode: str = "multilingual"  # "multilingual" | "math_latex"
     selected_scripts: list[str] = field(default_factory=lambda: list(DEFAULT_SCRIPTS))

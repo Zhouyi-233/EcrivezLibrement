@@ -716,10 +716,16 @@ def test_llama_cpp_ctl_model_scan_args_and_status(tmp_path: Path, monkeypatch: p
     )
     assert ctl.get_llama_server_status(8080).state == "loading"
 
-    # Config roundtrip for llama_cpp_dir
+    # Config roundtrip for llama_cpp_dir, port, and ctx_size
     cfg_file = tmp_path / "cfg.json"
-    save_config(AppConfig(llama_cpp_dir=str(tmp_path)), cfg_file)
-    assert load_config(cfg_file).llama_cpp_dir == str(tmp_path)
+    save_config(
+        AppConfig(llama_cpp_dir=str(tmp_path), llama_cpp_port=8081, llama_cpp_ctx_size=4096),
+        cfg_file,
+    )
+    loaded_llama = load_config(cfg_file)
+    assert loaded_llama.llama_cpp_dir == str(tmp_path)
+    assert loaded_llama.llama_cpp_port == 8081
+    assert loaded_llama.llama_cpp_ctx_size == 4096
 
     # Managed PID tracking: only terminates processes started via start_llama_server()
     import subprocess
