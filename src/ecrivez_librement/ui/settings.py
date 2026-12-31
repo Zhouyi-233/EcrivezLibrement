@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..config import PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
-from ..engines.router import ENGINE_RAPIDOCR, ENGINE_VLM, create_backend
+from ..engines.router import ENGINE_VLM, create_backend
 from ..i18n import UI_LANGUAGES, tr
 from .sound import (
     SOUND_CRYSTAL,
@@ -82,13 +82,6 @@ class SettingsDialog(QDialog):
         ef = QFormLayout(self.engine_box)
         ef.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         ef.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
-        self.lbl_engine_type = QLabel()
-        self.engine_type_combo = QComboBox()
-        self.engine_type_combo.addItem("", ENGINE_VLM)
-        self.engine_type_combo.addItem("", ENGINE_RAPIDOCR)
-        self.engine_type_combo.currentIndexChanged.connect(self._on_engine_type_changed)
-        ef.addRow(self.lbl_engine_type, self.engine_type_combo)
 
         self.lbl_preset = QLabel()
         self.preset_combo = QComboBox()
@@ -297,9 +290,6 @@ class SettingsDialog(QDialog):
     def _apply_translations(self) -> None:
         self.setWindowTitle(self._t("settings_title", app=APP_NAME))
         self.engine_box.setTitle(self._t("group_engine"))
-        self.lbl_engine_type.setText(self._t("lbl_engine_type"))
-        self.engine_type_combo.setItemText(0, self._t("engine_vlm"))
-        self.engine_type_combo.setItemText(1, self._t("engine_rapidocr"))
         self.lbl_preset.setText(self._t("lbl_preset"))
         self.lbl_base_url.setText(self._t("lbl_base_url"))
         self.base_url_edit.setPlaceholderText(self._t("ph_base_url"))
@@ -366,12 +356,6 @@ class SettingsDialog(QDialog):
         self.adjustSize()
 
     def _populate(self) -> None:
-        eng_idx = self.engine_type_combo.findData(self._config.engine_type)
-        if eng_idx >= 0:
-            self.engine_type_combo.blockSignals(True)
-            self.engine_type_combo.setCurrentIndex(eng_idx)
-            self.engine_type_combo.blockSignals(False)
-
         idx = self.preset_combo.findText(self._config.provider_preset)
         if idx >= 0:
             self.preset_combo.blockSignals(True)
@@ -424,19 +408,6 @@ class SettingsDialog(QDialog):
         self.fs_opacity_slider.setValue(int(round(self._config.fullscreen_opacity * 100)))
         self.fs_auto_hide_chk.setChecked(self._config.fullscreen_auto_hide)
         self.fs_click_place_chk.setChecked(self._config.fullscreen_click_to_place)
-        self._on_engine_type_changed()
-
-    def _on_engine_type_changed(self) -> None:
-        is_vlm = str(self.engine_type_combo.currentData() or ENGINE_VLM) == ENGINE_VLM
-        for w in (
-            self.preset_combo,
-            self.base_url_edit,
-            self.api_key_edit,
-            self.toggle_key_btn,
-            self.model_edit,
-            self.timeout_spin,
-        ):
-            w.setEnabled(is_vlm)
 
     def _on_sound_preset_changed(self) -> None:
         preset = str(self.sound_preset_combo.currentData() or SOUND_DING)
@@ -492,7 +463,7 @@ class SettingsDialog(QDialog):
 
     def _collect_config(self) -> AppConfig:
         cfg = deepcopy(self._config)
-        cfg.engine_type = str(self.engine_type_combo.currentData() or ENGINE_VLM)
+        cfg.engine_type = ENGINE_VLM
         cfg.provider_preset = self.preset_combo.currentText()
         cfg.api_base_url = self.base_url_edit.text().strip()
         cfg.api_key = self.api_key_edit.text().strip()

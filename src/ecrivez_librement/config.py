@@ -63,7 +63,7 @@ DEFAULT_SCRIPTS: list[str] = ["zh_hans", "fr", "eo", "en"]
 
 @dataclass
 class AppConfig:
-    engine_type: str = "vlm"  # "vlm" | "rapidocr"
+    engine_type: str = "vlm"  # Default "vlm"; extensible via engines.router.register_backend()
     provider_preset: str = "llama.cpp (本地 Vulkan 推荐)"
     api_base_url: str = "http://localhost:8080/v1"
     api_key: str = ""
@@ -132,6 +132,8 @@ def load_config(path: Path | None = None) -> AppConfig:
             old_hint = str(filtered.get("languages_hint", ""))
             if "é/è/ê/ë/à/ç/ô/ù/œ" in old_hint:
                 filtered["languages_hint"] = ""
+        if filtered.get("engine_type") == "rapidocr":
+            filtered["engine_type"] = "vlm"
         return AppConfig(**filtered)
     except Exception:
         return AppConfig()

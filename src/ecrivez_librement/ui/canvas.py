@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..config import AppConfig, build_languages_description, save_config
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL, RecognitionResult
-from ..engines.router import ENGINE_RAPIDOCR, backend_display_label, create_backend
+from ..engines.router import backend_display_label, create_backend
 from ..i18n import tr
 from ..ink.gestures import detect_scribble_erase
 from ..ink.renderer import render_strokes_to_png
@@ -645,7 +645,7 @@ class FloatingInkWindow(QWidget):
         self._update_card_style(busy=self._pending_jobs > 0)
         self.surface.update()
 
-        if self.config.engine_type != ENGINE_RAPIDOCR and (not self.config.api_base_url or not self.config.model):
+        if not self.config.api_base_url or not self.config.model:
             self._set_status(self._t("status_setup_hint"), color="#D97706")
         else:
             self._set_status(self._t("status_ready"), color="#64748B")
@@ -656,7 +656,7 @@ class FloatingInkWindow(QWidget):
         self.surface.lang_override = lang
         self._apply_translations()
         self.surface.update()
-        if self.config.engine_type != ENGINE_RAPIDOCR and (not self.config.api_base_url or not self.config.model):
+        if not self.config.api_base_url or not self.config.model:
             self._set_status(self._t("status_setup_hint"), color="#D97706")
         elif self._is_fullscreen:
             self._set_status(self._t("status_fullscreen_on"), color="#0284C7")

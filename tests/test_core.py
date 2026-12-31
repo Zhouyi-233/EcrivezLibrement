@@ -196,41 +196,42 @@ def test_scribble_to_erase_detection_and_atomic_undo() -> None:
     assert len(hist.strokes) == 3
 
 
-def test_engine_router_and_phase2_config_roundtrip(tmp_path: Path) -> None:
+def test_engine_router_extension_interface_and_legacy_fallback(tmp_path: Path) -> None:
+    from ecrivez_librement.engines.base import RecognitionResult, RecognizerBackend
     from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
-    from ecrivez_librement.engines.rapid_ocr import RapidOCRBackend
-    from ecrivez_librement.engines.router import ENGINE_RAPIDOCR, ENGINE_VLM, create_backend
+    from ecrivez_librement.engines.router import (
+        ENGINE_VLM,
+        backend_display_label,
+        create_backend,
+        list_registered_backends,
+        register_backend,
+        unregister_backend,
+    )
 
     assert isinstance(create_backend(AppConfig(engine_type=ENGINE_VLM)), OpenAICompatibleVLMBackend)
-    assert isinstance(create_backend(AppConfig(engine_type=ENGINE_RAPIDOCR)), RapidOCRBackend)
 
-    cfg_file = tmp_path / "phase2.json"
-    save_config(AppConfig(engine_type=ENGINE_RAPIDOCR, scribble_erase=False), cfg_file)
+    class _DummyCustomBackend(RecognizerBackend):
+        def recognize(self, image_png, mode="multilingual", languages_hint="", context_text="", math_wrap="inline"):
+            return RecognitionResult(text="ok", raw_text="ok", latency_ms=1.0, model="dummy")
+
+        def test_connection(self):
+            return True, "ok"
+
+    try:
+        register_backend("custom_plugin", lambda _cfg: _DummyCustomBackend())
+        assert "custom_plugin" in list_registered_backends()
+        assert isinstance(create_backend(AppConfig(engine_type="custom_plugin")), _DummyCustomBackend)
+        assert backend_display_label(AppConfig(engine_type="custom_plugin")) == "custom_plugin"
+    finally:
+        unregister_backend("custom_plugin")
+
+    # Legacy configs that stored "rapidocr" cleanly fall back to VLM
+    cfg_file = tmp_path / "legacy_rapidocr.json"
+    save_config(AppConfig(engine_type="rapidocr", scribble_erase=False), cfg_file)
     loaded = load_config(cfg_file)
-    assert loaded.engine_type == ENGINE_RAPIDOCR
+    assert loaded.engine_type == ENGINE_VLM
     assert loaded.scribble_erase is False
-
-
-def test_rapidocr_recognizes_rendered_handwriting_fast() -> None:
-    from ecrivez_librement.engines.rapid_ocr import RapidOCRBackend
-
-    def _s(pts):
-        s = Stroke()
-        for i, (x, y) in enumerate(pts):
-            s.add_point(float(x), float(y), i * 0.02, 0.55)
-        return s
-
-    # Rendered hand-drawn "Hi" strokes through the real renderer
-    hi = [
-        _s([(100, 100), (100, 190)]),
-        _s([(100, 145), (150, 145)]),
-        _s([(150, 100), (150, 190)]),
-        _s([(185, 135), (185, 190)]),
-        _s([(185, 112), (186, 114)]),
-    ]
-    png = render_strokes_to_png(hi, base_stroke_width=3.8)
-    res = RapidOCRBackend().recognize(png)
-    assert "Hi" in res.text, f"Expected 'Hi', got {res.text!r}"
+    assert isinstance(create_backend(loaded), OpenAICompatibleVLMBackend)
 
 
 def test_sound_presets_volume_and_custom_hook(tmp_path: Path) -> None:
