@@ -147,6 +147,10 @@ class SettingsDialog(QDialog):
         self.math_wrap_combo.addItem("", "raw")
         uf.addRow(self.lbl_math_wrap, self.math_wrap_combo)
 
+        self.lbl_math_auto_return = QLabel()
+        self.math_auto_return_chk = QCheckBox()
+        uf.addRow(self.lbl_math_auto_return, self.math_auto_return_chk)
+
         self.lbl_scripts = QLabel()
         scripts_widget = QWidget()
         scripts_grid = QGridLayout(scripts_widget)
@@ -343,6 +347,8 @@ class SettingsDialog(QDialog):
         self.math_wrap_combo.setItemText(0, self._t("math_inline"))
         self.math_wrap_combo.setItemText(1, self._t("math_block"))
         self.math_wrap_combo.setItemText(2, self._t("math_raw"))
+        self.lbl_math_auto_return.setText(self._t("lbl_math_auto_return"))
+        self.math_auto_return_chk.setText(self._t("chk_math_auto_return"))
 
         self.lbl_inject.setText(self._t("lbl_inject"))
         self.inject_combo.setItemText(0, self._t("inject_auto"))
@@ -407,6 +413,7 @@ class SettingsDialog(QDialog):
         m_idx = self.math_wrap_combo.findData(self._config.math_wrap)
         if m_idx >= 0:
             self.math_wrap_combo.setCurrentIndex(m_idx)
+        self.math_auto_return_chk.setChecked(self._config.math_auto_return)
 
         i_idx = self.inject_combo.findData(self._config.inject_strategy)
         if i_idx >= 0:
@@ -493,6 +500,7 @@ class SettingsDialog(QDialog):
         cfg.sound_volume = self.sound_volume_slider.value() / 100.0
         cfg.context_enabled = self.context_chk.isChecked()
         cfg.math_wrap = str(self.math_wrap_combo.currentData())
+        cfg.math_auto_return = self.math_auto_return_chk.isChecked()
         cfg.inject_strategy = str(self.inject_combo.currentData())
         cfg.canvas_opacity = self.opacity_slider.value() / 100.0
         cfg.fullscreen_opacity = self.fs_opacity_slider.value() / 100.0

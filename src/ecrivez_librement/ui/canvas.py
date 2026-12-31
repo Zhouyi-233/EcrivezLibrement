@@ -56,7 +56,13 @@ from ..platform.win32_input import (
     unregister_global_hotkey,
     write_instance_hwnd,
 )
-from .icons import create_close_icon, create_fullscreen_icon, create_gear_icon, create_hide_icon
+from .icons import (
+    create_close_icon,
+    create_fullscreen_icon,
+    create_gear_icon,
+    create_hide_icon,
+    create_math_icon,
+)
 from .settings import SettingsDialog
 from .sound import play_commit_sound, warm_up_sound
 
@@ -441,7 +447,11 @@ class FloatingInkWindow(QWidget):
         self.rollback_btn.clicked.connect(self._on_rollback_commit)
         top.addWidget(self.rollback_btn)
 
-        # App settings button followed by Windows-native window controls: [—] [⛶] [×]
+        # Minimalist Sigma toggle + Settings, followed by Windows-native window controls: [—] [⛶] [×]
+        self.math_btn = self._make_icon_btn(create_math_icon(active=False), "")
+        self.math_btn.clicked.connect(self.toggle_mode)
+        top.addWidget(self.math_btn)
+
         self.settings_btn = self._make_icon_btn(create_gear_icon(), "")
         self.settings_btn.clicked.connect(self.open_settings)
         top.addWidget(self.settings_btn)
@@ -634,12 +644,54 @@ class FloatingInkWindow(QWidget):
         self.clear_btn.setToolTip(self._t("tip_clear"))
         self.rollback_btn.setText(self._t("btn_rollback"))
         self.rollback_btn.setToolTip(self._t("tip_rollback"))
+        self._update_math_btn_style()
         self.fullscreen_btn.setToolTip(
             self._t("tip_fullscreen_exit") if self._is_fullscreen else self._t("tip_fullscreen_enter")
         )
         self.settings_btn.setToolTip(self._t("tip_settings"))
         self.hide_btn.setToolTip(self._t("tip_hide"))
         self.close_btn.setToolTip(self._t("tip_quit"))
+
+    def _update_math_btn_style(self) -> None:
+        is_math = self.config.mode == MODE_MATH_LATEX
+        self.math_btn.setIcon(create_math_icon(active=is_math))
+        self.math_btn.setToolTip(self._t("tip_math_on") if is_math else self._t("tip_math_off"))
+        if is_math:
+            self.math_btn.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: #E0F2FE;
+                    border: 1px solid #38BDF8;
+                    border-radius: 6px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #BAE6FD;
+                    border-color: #0284C7;
+                }
+                QPushButton:pressed {
+                    background-color: #7DD3FC;
+                }
+                """
+            )
+        else:
+            self.math_btn.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: rgba(241, 245, 249, 230);
+                    border: 1px solid rgba(203, 213, 225, 220);
+                    border-radius: 6px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #E2E8F0;
+                    border-color: #94A3B8;
+                }
+                QPushButton:pressed {
+                    background-color: #CBD5E1;
+                }
+                """
+            )
 
     def _apply_config_to_ui(self) -> None:
         self.surface.config = self.config
@@ -1083,6 +1135,12 @@ class FloatingInkWindow(QWidget):
             preview = preview[:32] + "…"
         if ok:
             play_commit_sound(self.config)
+            if self.config.mode == MODE_MATH_LATEX and self.config.math_auto_return:
+                self.config.mode = MODE_MULTILINGUAL
+                save_config(self.config)
+                self._update_math_btn_style()
+                self.surface.update()
+                self.mode_changed.emit(self.config.mode)
             status_key = "status_committed_skipped_click" if click_skipped else "status_committed"
             self._set_status(
                 self._t(status_key, ms=f"{result.latency_ms:.0f}", preview=preview),

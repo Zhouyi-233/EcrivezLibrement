@@ -232,6 +232,7 @@ def test_engine_router_extension_interface_and_legacy_fallback(tmp_path: Path) -
             engine_type="rapidocr",
             provider_preset="llama.cpp (本地 Vulkan 推荐)",
             scribble_erase=False,
+            math_auto_return=True,
         ),
         cfg_file,
     )
@@ -239,6 +240,7 @@ def test_engine_router_extension_interface_and_legacy_fallback(tmp_path: Path) -
     assert loaded.engine_type == ENGINE_VLM
     assert loaded.provider_preset == "llama_cpp"
     assert loaded.scribble_erase is False
+    assert loaded.math_auto_return is True
     assert isinstance(create_backend(loaded), OpenAICompatibleVLMBackend)
 
 

@@ -108,3 +108,31 @@ def create_close_icon(color: str = "#475569") -> QIcon:
     p.drawLine(QPointF(23, 9), QPointF(9, 23))
     p.end()
     return QIcon(pix)
+
+
+def create_math_icon(active: bool = False, color: str = "#475569") -> QIcon:
+    """Draw a minimalist crisp Σ icon for one-tap LaTeX math mode toggle."""
+    size = 32
+    pix = _blank_pixmap(size)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    stroke_color = "#0284C7" if active else color
+    pen = QPen(
+        QColor(stroke_color),
+        2.5,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    # Clean geometric Sigma (Σ): top serif -> top-left -> middle apex -> bottom-left -> bottom serif
+    p.drawLine(QPointF(23.0, 9.5), QPointF(23.0, 7.5))
+    p.drawLine(QPointF(23.0, 7.5), QPointF(9.0, 7.5))
+    p.drawLine(QPointF(9.0, 7.5), QPointF(17.2, 16.0))
+    p.drawLine(QPointF(17.2, 16.0), QPointF(9.0, 24.5))
+    p.drawLine(QPointF(9.0, 24.5), QPointF(23.0, 24.5))
+    p.drawLine(QPointF(23.0, 24.5), QPointF(23.0, 22.5))
+    p.end()
+    return QIcon(pix)
