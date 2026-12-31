@@ -859,3 +859,122 @@ def test_vlm_security_auth_isolation_redaction_and_null_content() -> None:
 
     # 3. Null content from reasoning model must return "" (never literal "None")
     assert cloud_backend._extract_content({"choices": [{"message": {"content": None}}]}) == ""
+
+
+def test_multichannel_compat_gemini_ollama_and_openai_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
+
+    class _Resp:
+        def __init__(self, status_code: int, body: dict, text: str | None = None) -> None:
+            self.status_code = status_code
+            self._body = body
+            self.text = text if text is not None else str(body)
+
+        def json(self) -> dict:
+            return self._body
+
+    # 1. Gemini preset: sends reasoning_effort="none" & matches "models/gemini-2.5-flash" cleanly
+    sent: list[dict] = []
+
+    class _Client:
+        def __init__(self, resps: list[_Resp]) -> None:
+            self._resps = resps
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None):
+            return self._resps.pop(0)
+
+        def post(self, url, headers=None, json=None):
+            sent.append(dict(json or {}))
+            return self._resps.pop(0)
+
+    gemini_cfg = AppConfig(
+        provider_preset="gemini",
+        api_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="AIza-test",
+        model="gemini-2.5-flash",
+    )
+    gemini_b = OpenAICompatibleVLMBackend(gemini_cfg)
+    monkeypatch.setattr(
+        gemini_b,
+        "_make_client",
+        lambda url, timeout: _Client([_Resp(200, {"data": [{"id": "models/gemini-2.5-flash"}]})]),
+    )
+    ok, msg = gemini_b.test_connection()
+    assert ok and "未见" not in msg
+
+    monkeypatch.setattr(
+        gemini_b,
+        "_make_client",
+        lambda url, timeout: _Client([_Resp(200, {"choices": [{"message": {"content": "bonjour"}}]})]),
+    )
+    assert gemini_b.recognize(b"\x89PNG\r\n\x1a\nfake").text == "bonjour"
+    assert sent[-1].get("reasoning_effort") == "none"
+
+    # 2. Ollama preset: sends reasoning_effort="none" (with automatic 400 fallback for older builds)
+    sent.clear()
+    ollama_b = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="ollama",
+            api_base_url="http://localhost:11434/v1",
+            model="qwen3-vl:4b",
+        )
+    )
+    monkeypatch.setattr(
+        ollama_b,
+        "_make_client",
+        lambda url, timeout: _Client([_Resp(200, {"choices": [{"message": {"content": "你好"}}]})]),
+    )
+    assert ollama_b.recognize(b"\x89PNG\r\n\x1a\nfake").text == "你好"
+    assert sent[-1].get("reasoning_effort") == "none"
+
+    # 3. OpenAI reasoning models (o4-mini / gpt-5): auto-recovers max_tokens -> max_completion_tokens & omits temperature
+    sent.clear()
+    oai_b = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="openai",
+            api_base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            model="o4-mini",
+        )
+    )
+    monkeypatch.setattr(
+        oai_b,
+        "_make_client",
+        lambda url, timeout: _Client(
+            [
+                _Resp(
+                    400,
+                    {"error": {"message": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens'."}},
+                    "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens'.",
+                ),
+                _Resp(
+                    400,
+                    {"error": {"message": "Unsupported value: 'temperature' does not support 0.0."}},
+                    "Unsupported value: 'temperature' does not support 0.0.",
+                ),
+                _Resp(200, {"choices": [{"message": {"content": "merci"}}]}),
+            ]
+        ),
+    )
+    assert oai_b.recognize(b"\x89PNG\r\n\x1a\nfake").text == "merci"
+    assert len(sent) == 3
+    assert "max_tokens" in sent[0] and "temperature" in sent[0]
+    assert "max_completion_tokens" in sent[1] and "max_tokens" not in sent[1]
+    assert "max_completion_tokens" in sent[2] and "temperature" not in sent[2]
+
+    # Subsequent request remembers learned OpenAI reasoning format on 1st try
+    sent.clear()
+    monkeypatch.setattr(
+        oai_b,
+        "_make_client",
+        lambda url, timeout: _Client([_Resp(200, {"choices": [{"message": {"content": "ok"}}]})]),
+    )
+    assert oai_b.recognize(b"\x89PNG\r\n\x1a\nfake").text == "ok"
+    assert len(sent) == 1
+    assert "max_completion_tokens" in sent[0] and "temperature" not in sent[0]

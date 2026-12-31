@@ -28,6 +28,8 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         self.config = config
         self._reasoning_effort_unsupported = False
         self._grammar_unsupported = False
+        self._use_max_completion_tokens = False
+        self._omit_temperature = False
 
     def _endpoint(self, suffix: str) -> str:
         base = self.config.api_base_url.strip().rstrip("/")
@@ -60,10 +62,13 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
     def _should_disable_reasoning(self, url: str) -> bool:
         if self._reasoning_effort_unsupported:
             return False
-        if self.config.provider_preset == "lm_studio":
+        if self.config.provider_preset in ("lm_studio", "gemini", "ollama"):
             return True
         parsed = urlparse(url)
-        return self._is_local_url(url) and parsed.port == 1234
+        host = (parsed.hostname or "").lower()
+        if host == "generativelanguage.googleapis.com" or host.endswith(".googleapis.com"):
+            return True
+        return self._is_local_url(url) and parsed.port in (1234, 11434)
 
     def _should_use_gbnf_grammar(self, url: str, mode: str) -> bool:
         if self._grammar_unsupported or mode != MODE_MULTILINGUAL:
@@ -80,21 +85,46 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         payload: dict[str, Any],
     ) -> httpx.Response:
         headers = self._headers(url)
-        resp = client.post(url, headers=headers, json=payload)
-        if resp.status_code != 400:
-            return resp
-        has_reasoning = "reasoning_effort" in payload
-        has_grammar = "grammar" in payload
-        if not (has_reasoning or has_grammar):
-            return resp
-        fallback_payload = dict(payload)
-        if has_grammar:
-            self._grammar_unsupported = True
-            fallback_payload.pop("grammar", None)
-        if has_reasoning:
-            self._reasoning_effort_unsupported = True
-            fallback_payload.pop("reasoning_effort", None)
-        return client.post(url, headers=headers, json=fallback_payload)
+        current_payload = dict(payload)
+        resp = client.post(url, headers=headers, json=current_payload)
+        for _ in range(2):
+            if resp.status_code != 400:
+                return resp
+            err_lower = (resp.text or "").lower()
+            mutated = False
+            fallback_payload = dict(current_payload)
+
+            if "max_tokens" in fallback_payload and (
+                "max_completion_tokens" in err_lower
+                or ("max_tokens" in err_lower and "unsupported" in err_lower)
+            ):
+                self._use_max_completion_tokens = True
+                fallback_payload["max_completion_tokens"] = fallback_payload.pop("max_tokens")
+                mutated = True
+
+            if "temperature" in fallback_payload and (
+                "temperature" in err_lower
+                and ("unsupported" in err_lower or "default" in err_lower or "not support" in err_lower)
+            ):
+                self._omit_temperature = True
+                fallback_payload.pop("temperature", None)
+                mutated = True
+
+            if not mutated:
+                if "grammar" in fallback_payload:
+                    self._grammar_unsupported = True
+                    fallback_payload.pop("grammar", None)
+                    mutated = True
+                if "reasoning_effort" in fallback_payload:
+                    self._reasoning_effort_unsupported = True
+                    fallback_payload.pop("reasoning_effort", None)
+                    mutated = True
+
+            if not mutated:
+                return resp
+            current_payload = fallback_payload
+            resp = client.post(url, headers=headers, json=current_payload)
+        return resp
 
     def _make_client(self, url: str, timeout: float) -> httpx.Client:
         # Bypass Windows system HTTP proxy (Clash/v2ray/etc.) for local servers
@@ -129,8 +159,6 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         def _build_payload(prompt_text: str) -> dict[str, Any]:
             body: dict[str, Any] = {
                 "model": model,
-                "temperature": 0.0,
-                "max_tokens": 512,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {
@@ -142,8 +170,14 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                     },
                 ],
             }
+            if not self._omit_temperature:
+                body["temperature"] = 0.0
+            if self._use_max_completion_tokens:
+                body["max_completion_tokens"] = 512
+            else:
+                body["max_tokens"] = 512
             if self._should_disable_reasoning(url):
-                # LM Studio 0.4.x + Qwen3.5: disable CoT reasoning to avoid ~15x latency & empty content
+                # Disable CoT thinking on LM Studio / Gemini 2.5 / Ollama Qwen3 to keep latency low
                 body["reasoning_effort"] = "none"
             if self._should_use_gbnf_grammar(url, mode):
                 grammar = build_allowed_gbnf_grammar(active_scripts, custom_hint)
@@ -226,8 +260,12 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                 payload = resp.json()
                 items = payload.get("data") if isinstance(payload, dict) else None
                 model_ids = [m.get("id", "") for m in items if isinstance(m, dict)] if isinstance(items, list) else []
+                normalized_ids = {mid for mid in model_ids if mid} | {
+                    mid.removeprefix("models/") for mid in model_ids if mid
+                }
                 target = self.config.model.strip()
-                if target and model_ids and target not in model_ids:
+                target_norm = target.removeprefix("models/")
+                if target and model_ids and target not in normalized_ids and target_norm not in normalized_ids:
                     sample = ", ".join(model_ids[:5])
                     return (
                         True,
