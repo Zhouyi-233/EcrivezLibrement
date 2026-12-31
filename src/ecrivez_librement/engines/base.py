@@ -50,9 +50,9 @@ def build_prompts(
         "Rules:\n"
         "1. Output ONLY the exact transcribed plain text. Zero explanation, zero commentary, zero markdown fences.\n"
         "2. Do NOT assume a single default language; faithfully match whichever enabled script(s) appear in the ink and NEVER translate.\n"
-        "3. Pay extreme visual attention to BOTH the base letter shape AND the exact diacritic mark:\n"
+        "3. Diacritics are MANDATORY — NEVER simplify accented Unicode letters into plain ASCII even if the plain word is more frequent (e.g. if two dots ¨ are drawn over a letter, keep the trema: maïs ≠ mais, Noël ≠ Noel, über ≠ uber):\n"
         "   - Distinguish circumflex (^), breve (˘), diaeresis/trema (¨), acute (´), grave (`), and cedilla (¸) strictly as drawn; a single dot or tiny flick above 'i'/'j' is plain 'i'/'j', while a clear ^ hat is 'î'.\n"
-        "   - Whenever TWO separate dots (¨) appear above a letter, ALWAYS preserve the diaeresis ¨ (never drop ¨ to plain i/e/u): 1 single vertical stem + ¨ = 'ï'; 2 peaks joined by a bottom U-cup (even if narrow in cursive) + ¨ = 'ü'; curved/looped 'e' + ¨ = 'ë'.\n"
+        "   - Whenever TWO separate dots (¨) appear above a letter, ALWAYS preserve the diaeresis ¨ by stroke count: 2 vertical peaks joined by a bottom U-cup (even if narrow in cursive) + ¨ = 'ü'; 1 single vertical stem + ¨ = 'ï'; curved/looped 'e' + ¨ = 'ë'.\n"
         "   - In French/Latin cursive, distinguish bottom-rounded cups ('u', 'v', 'w') from dotted 'i' and top-arched 'n'/'m'/'M': a lowercase French cursive 'u' starts with a diagonal upward lead-in stroke (trait d'attaque) on the left, curves through ONE rounded bottom U-cup to a second peak, and ends with a small bottom-right exit hook — do NOT misread that left entry stroke + cup + exit stroke as uppercase 'M' or 'W'.\n"
         "   - NEVER coerce or 'autocorrect' Esperanto letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ) into French, German, or plain ASCII letters.\n"
         "4. If the image has no legible writing, output an empty string."
@@ -63,7 +63,7 @@ def build_prompts(
         parts.append(
             f"Preceding text for disambiguation ONLY (do NOT repeat it in your output): {cleaned_ctx[-30:]}"
         )
-    parts.append("Transcribe the exact characters/words drawn in the image:")
+    parts.append("Transcribe the exact characters/words drawn in the image (faithfully preserving every drawn diacritic):")
     return system_prompt, "\n".join(parts)
 
 
