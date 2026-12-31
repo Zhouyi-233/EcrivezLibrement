@@ -98,21 +98,30 @@ namespace EcrivezLibrementLauncher
             return false;
         }
 
-        private const string FallbackProjectDir = @"D:\GeminiWorkspace\EcrivezLibrement";
+        private static string FindProjectDir(string startDir)
+        {
+            string envHome = Environment.GetEnvironmentVariable("ECRIVEZ_LIBREMENT_HOME");
+            if (!string.IsNullOrWhiteSpace(envHome) &&
+                File.Exists(Path.Combine(envHome.Trim(), ".venv", "Scripts", "pythonw.exe")))
+            {
+                return envHome.Trim();
+            }
+
+            DirectoryInfo dir = new DirectoryInfo(startDir);
+            for (int depth = 0; depth < 4 && dir != null; depth++, dir = dir.Parent)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, ".venv", "Scripts", "pythonw.exe")))
+                {
+                    return dir.FullName;
+                }
+            }
+            return startDir;
+        }
 
         private static int LaunchApp()
         {
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string baseDir = FindProjectDir(AppDomain.CurrentDomain.BaseDirectory);
             string venvPythonw = Path.Combine(baseDir, ".venv", "Scripts", "pythonw.exe");
-            if (!File.Exists(venvPythonw))
-            {
-                string fallbackPythonw = Path.Combine(FallbackProjectDir, ".venv", "Scripts", "pythonw.exe");
-                if (File.Exists(fallbackPythonw))
-                {
-                    baseDir = FallbackProjectDir;
-                    venvPythonw = fallbackPythonw;
-                }
-            }
             string exePath = File.Exists(venvPythonw) ? venvPythonw : "pythonw.exe";
 
             try
