@@ -115,6 +115,16 @@ def test_prompt_and_output_cleaning_multilingual() -> None:
         assert forbidden not in sys_zh_en
         assert forbidden not in user_zh_en
 
+    # SCRIPT_PROMPT_LABELS is the single source of truth; custom extra hint appends without duplication
+    sys_extra, _ = build_prompts(
+        mode=MODE_MULTILINGUAL,
+        languages_hint="German (ä ö ü ß)",
+        selected_scripts=["zh_hans", "fr"],
+    )
+    assert "Simplified Chinese (简体中文), French (é è ê ë à â ç î ï ô ù û ü œ æ), German (ä ö ü ß)" in sys_extra
+    assert "No legible writing is present" not in sys_extra
+    assert "If the image is blank or illegible, output literally nothing (0 characters)." in sys_extra
+
     raw = "<think>Looks like French and Chinese cursive.</think>\n```text\n识别结果：un café 很好喝\n```"
     assert clean_model_output(raw, MODE_MULTILINGUAL) == "un café 很好喝"
 

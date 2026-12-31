@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..config import AppConfig, build_languages_description
+from ..config import AppConfig
 from ..ink.renderer import png_bytes_to_data_url
 from ..platform.win32_secret import DPAPI_PREFIX
 from .base import (
@@ -149,7 +149,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         custom_hint = (self.config.languages_hint or "").strip()
         system_prompt, user_prompt = build_prompts(
             mode=mode,
-            languages_hint=languages_hint or build_languages_description(self.config),
+            languages_hint=(languages_hint or "").strip() or custom_hint,
             context_text=context_text,
             selected_scripts=active_scripts,
             visual_hints=visual_hints,

@@ -307,10 +307,17 @@ def build_prompts(
 
     enabled = [code for code in (selected_scripts or []) if code in SCRIPT_PROMPT_LABELS]
     hint_clean = (languages_hint or "").strip()
-    if hint_clean:
+    if enabled:
+        base_desc = ", ".join(SCRIPT_PROMPT_LABELS[c] for c in enabled)
+        if not hint_clean or hint_clean == base_desc or hint_clean in base_desc:
+            enabled_scripts_line = base_desc
+        elif hint_clean.startswith(base_desc + ", "):
+            extra_hint = hint_clean[len(base_desc) + 2 :].strip()
+            enabled_scripts_line = f"{base_desc}, {extra_hint}" if extra_hint else base_desc
+        else:
+            enabled_scripts_line = f"{base_desc}, {hint_clean}"
+    elif hint_clean:
         enabled_scripts_line = hint_clean
-    elif enabled:
-        enabled_scripts_line = ", ".join(SCRIPT_PROMPT_LABELS[c] for c in enabled)
     else:
         enabled_scripts_line = "Any handwritten script"
 
@@ -327,7 +334,7 @@ def build_prompts(
             "1. Output ONLY the transcribed text. No markdown, quotes, or explanations.",
             "2. Do NOT translate. Output ONLY characters from the enabled scripts (plus digits and punctuation).",
             rule_3,
-            "4. If the image is blank or has no legible text, output literally nothing (0 characters). NEVER write sentences like 'No legible writing is present'.",
+            "4. If the image is blank or illegible, output literally nothing (0 characters).",
             f"Enabled scripts: {enabled_scripts_line}",
         ]
     )
