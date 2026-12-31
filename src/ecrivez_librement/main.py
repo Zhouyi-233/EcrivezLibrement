@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import APP_NAME
 from .config import load_config
+from .engines.llama_cpp_ctl import stop_managed_llama_servers
 from .platform.win32_input import set_app_user_model_id
 from .ui.canvas import FloatingInkWindow
 from .ui.tray import AppTrayIcon, create_app_icon
@@ -29,8 +30,11 @@ def main() -> int:
 
     def _quit() -> None:
         window.cleanup()
+        stop_managed_llama_servers()
         tray.hide()
         app.quit()
+
+    app.aboutToQuit.connect(stop_managed_llama_servers)
 
     tray = AppTrayIcon(
         on_toggle=window.toggle_visibility,

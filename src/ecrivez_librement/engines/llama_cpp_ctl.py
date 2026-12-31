@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +20,8 @@ import httpx
 
 _SPLIT_SHARD_RE = re.compile(r"-(\d{5})-of-\d{5}\.gguf$", re.IGNORECASE)
 _SERVER_EXE_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+_MANAGED_PIDS_LOCK = threading.Lock()
+_MANAGED_SERVER_PIDS: set[int] = set()
 
 
 @dataclass(frozen=True)
@@ -258,8 +263,47 @@ def build_llama_server_args(
     return args
 
 
+def get_managed_llama_pids() -> set[int]:
+    """Return a snapshot of llama-server PIDs launched by this app session."""
+    with _MANAGED_PIDS_LOCK:
+        return set(_MANAGED_SERVER_PIDS)
+
+
+def stop_managed_llama_servers() -> int:
+    """Terminate only llama-server PIDs started inside this app session (never external ones)."""
+    with _MANAGED_PIDS_LOCK:
+        pids = list(_MANAGED_SERVER_PIDS)
+        _MANAGED_SERVER_PIDS.clear()
+    if not pids:
+        return 0
+
+    stopped = 0
+    for pid in pids:
+        if pid <= 0:
+            continue
+        try:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5.0,
+                    creationflags=_creation_flags_hidden(),
+                )
+            else:
+                os.kill(pid, signal.SIGTERM)
+            stopped += 1
+        except Exception:
+            pass
+    return stopped
+
+
+atexit.register(stop_managed_llama_servers)
+
+
 def stop_llama_server(wait_sec: float = 3.5) -> tuple[bool, str]:
     """Stop running llama-server processes and wait briefly for GPU VRAM release."""
+    with _MANAGED_PIDS_LOCK:
+        _MANAGED_SERVER_PIDS.clear()
     if not is_llama_server_process_running():
         return True, "stopped"
     if sys.platform != "win32":
@@ -315,7 +359,7 @@ def start_llama_server(
         log_file = None
 
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             args,
             cwd=str(llama_dir),
             stdin=subprocess.DEVNULL,
@@ -324,6 +368,8 @@ def start_llama_server(
             close_fds=True,
             creationflags=_creation_flags_detached(),
         )
+        with _MANAGED_PIDS_LOCK:
+            _MANAGED_SERVER_PIDS.add(int(proc.pid))
     except Exception as exc:
         if log_file is not None:
             log_file.close()

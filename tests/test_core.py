@@ -720,3 +720,37 @@ def test_llama_cpp_ctl_model_scan_args_and_status(tmp_path: Path, monkeypatch: p
     cfg_file = tmp_path / "cfg.json"
     save_config(AppConfig(llama_cpp_dir=str(tmp_path)), cfg_file)
     assert load_config(cfg_file).llama_cpp_dir == str(tmp_path)
+
+    # Managed PID tracking: only terminates processes started via start_llama_server()
+    import subprocess
+    import sys
+    ctl.stop_managed_llama_servers()
+    assert ctl.get_managed_llama_pids() == set()
+
+    kill_calls: list[list[str]] = []
+
+    class _FakeProc:
+        pid = 42424
+
+    monkeypatch.setattr(ctl, "is_llama_server_process_running", lambda: False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: _FakeProc())
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: kill_calls.append(list(cmd)),
+    )
+
+    ok, alias = ctl.start_llama_server(tmp_path, models[0], port=8080)
+    assert ok and alias == "qwen3.5-4b"
+    assert ctl.get_managed_llama_pids() == {42424}
+
+    stopped = ctl.stop_managed_llama_servers()
+    assert stopped == 1
+    assert ctl.get_managed_llama_pids() == set()
+    if sys.platform == "win32":
+        assert kill_calls == [["taskkill", "/PID", "42424", "/T", "/F"]]
+
+    # Second call is a clean no-op and never kills external llama-server processes
+    kill_calls.clear()
+    assert ctl.stop_managed_llama_servers() == 0
+    assert kill_calls == []
