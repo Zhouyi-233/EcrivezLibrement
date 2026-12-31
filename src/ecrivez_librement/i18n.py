@@ -10,9 +10,9 @@ UI_LANGUAGES: list[tuple[str, str]] = [
 
 STRINGS: dict[str, dict[str, str]] = {
     "zh": {
-        "mode_multilingual": "多语狂草",
+        "mode_multilingual": "自由书写",
         "mode_math": "LaTeX 公式",
-        "tip_mode": "切换模式：多语狂草 / LaTeX 公式",
+        "tip_mode": "切换模式：自由书写 / LaTeX 公式",
         "tip_math_off": "点击切换为 LaTeX 数学公式模式 (Alt+Shift+M)",
         "tip_math_on": "当前：LaTeX 公式模式 · 点击切回多语文字 (Alt+Shift+M)",
         "btn_submit": "提交",
@@ -332,7 +332,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "mode_multilingual": "Multilingual",
         "mode_math": "LaTeX Math",
-        "tip_mode": "Switch mode: Multilingual cursive / LaTeX Math",
+        "tip_mode": "Switch mode: Multilingual / LaTeX Math",
         "tip_math_off": "Switch to LaTeX Math mode (Alt+Shift+M)",
         "tip_math_on": "LaTeX Math active · Click to return to text (Alt+Shift+M)",
         "btn_submit": "Commit",

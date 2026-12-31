@@ -1,7 +1,7 @@
 <div align="center">
   <img src="src/ecrivez_librement/assets/app_icon.png" alt="Écrivez Librement" width="96" />
   <h1>Écrivez Librement</h1>
-  <p><strong>面向 Windows 的轻量级开源 AI 悬浮手写输入桥接工具</strong><br/>专治中法草体混写、极度潦草连笔字（狂草）与手写数学公式转 LaTeX</p>
+  <p><strong>面向 Windows 的轻量级开源 AI 悬浮手写输入桥接工具</strong><br/>支持中法等多语草体混写、潦草连笔字与手写数学公式转 LaTeX</p>
   <p>
     <strong>简体中文</strong> · <a href="README_EN.md">English</a>
   </p>
