@@ -50,7 +50,7 @@ def build_prompts(
         "1. Output ONLY the exact transcribed plain text. Zero explanation, zero commentary, zero markdown fences.\n"
         "2. Do NOT assume a single default language; faithfully match whichever enabled script(s) appear in the ink and NEVER translate.\n"
         "3. Pay extreme visual attention to BOTH the base letter shape AND the exact diacritic mark:\n"
-        "   - Distinguish circumflex (^), breve (˘), diaeresis/trema (¨), acute (´), grave (`), and cedilla (¸) strictly as drawn.\n"
+        "   - Distinguish circumflex (^), breve (˘), diaeresis/trema (¨), acute (´), grave (`), and cedilla (¸) strictly as drawn; a single casual dot or tiny flick above 'i'/'j' is plain 'i'/'j' (only output 'î' for a clear ^ roof, and always output 'ï' when two dots ¨ appear above 'i').\n"
         "   - Distinguish ï (vertical stem 'i' + two dots) vs ë (curved 'e' + two dots) vs ü (U-shape 'u' + two dots) strictly by the drawn base letter.\n"
         "   - In French/Latin cursive, distinguish bottom-rounded cups ('u', 'v', 'w') from dotted 'i' and top-arched 'n'/'m'/'M': a lowercase French cursive 'u' starts with a diagonal upward lead-in stroke (trait d'attaque) on the left, curves through ONE rounded bottom U-cup to a second peak, and ends with a small bottom-right exit hook — do NOT misread that left entry stroke + cup + exit stroke as uppercase 'M' or 'W'.\n"
         "   - NEVER coerce or 'autocorrect' Esperanto letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ) into French, German, or plain ASCII letters.\n"
