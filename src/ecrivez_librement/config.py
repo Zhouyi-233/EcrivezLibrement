@@ -9,9 +9,13 @@ from pathlib import Path
 
 from . import APP_SLUG
 
-DEFAULT_PRESET_ID = "llama_cpp"
+DEFAULT_PRESET_ID = "lm_studio"
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "lm_studio": {
+        "api_base_url": "http://localhost:1234/v1",
+        "model": "qwen3.5-4b",
+    },
     "llama_cpp": {
         "api_base_url": "http://localhost:8080/v1",
         "model": "qwen3.5-4b",
@@ -19,10 +23,6 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     "ollama": {
         "api_base_url": "http://localhost:11434/v1",
         "model": "qwen3-vl:4b",
-    },
-    "lm_studio": {
-        "api_base_url": "http://localhost:1234/v1",
-        "model": "qwen2.5-vl-3b-instruct",
     },
     "siliconflow": {
         "api_base_url": "https://api.siliconflow.cn/v1",
@@ -77,7 +77,7 @@ DEFAULT_SCRIPTS: list[str] = ["zh_hans", "fr", "eo", "en"]
 class AppConfig:
     engine_type: str = "vlm"  # Default "vlm"; extensible via engines.router.register_backend()
     provider_preset: str = DEFAULT_PRESET_ID
-    api_base_url: str = "http://localhost:8080/v1"
+    api_base_url: str = "http://localhost:1234/v1"
     api_key: str = ""
     model: str = "qwen3.5-4b"
     ui_language: str = "zh"  # "zh" | "fr" | "en"
@@ -95,7 +95,7 @@ class AppConfig:
     math_wrap: str = "inline"  # "inline" ($...$) | "block" ($$...$$) | "raw"
     math_auto_return: bool = False
     context_enabled: bool = False
-    timeout_sec: float = 20.0
+    timeout_sec: float = 30.0
     canvas_opacity: float = 0.94
     fullscreen_opacity: float = 0.22
     fullscreen_auto_hide: bool = True

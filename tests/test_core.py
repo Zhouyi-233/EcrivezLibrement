@@ -437,3 +437,99 @@ def test_online_diaeresis_detection_and_anti_merge_rendering() -> None:
     )
     assert "Hint: Two horizontal dots (¨)" in user_p
     assert "Esperanto" not in sys_p
+
+
+def test_lm_studio_defaults_and_reasoning_effort_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from ecrivez_librement.config import DEFAULT_PRESET_ID, PROVIDER_PRESETS
+    from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
+
+    cfg_default = AppConfig()
+    assert DEFAULT_PRESET_ID == "lm_studio"
+    assert cfg_default.provider_preset == "lm_studio"
+    assert cfg_default.api_base_url == "http://localhost:1234/v1"
+    assert cfg_default.model == "qwen3.5-4b"
+    assert cfg_default.timeout_sec == pytest.approx(30.0)
+    assert PROVIDER_PRESETS["lm_studio"]["model"] == "qwen3.5-4b"
+
+    sent_payloads: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict) -> None:
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeClient:
+        def __init__(self, responses: list[_FakeResp]) -> None:
+            self._responses = responses
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            sent_payloads.append(dict(json or {}))
+            return self._responses.pop(0)
+
+    # 1. LM Studio preset sends reasoning_effort="none"
+    backend = OpenAICompatibleVLMBackend(AppConfig(provider_preset="lm_studio"))
+    ok_body = {"choices": [{"message": {"content": "maïs"}}]}
+    monkeypatch.setattr(
+        backend,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, ok_body)]),
+    )
+    res = backend.recognize(b"\x89PNG\r\n\x1a\nfake")
+    assert res.text == "maïs"
+    assert sent_payloads[-1].get("reasoning_effort") == "none"
+
+    # 2. HTTP 400 fallback strips reasoning_effort and remembers unsupported state
+    sent_payloads.clear()
+    backend_fb = OpenAICompatibleVLMBackend(
+        AppConfig(provider_preset="custom", api_base_url="http://127.0.0.1:1234/v1", model="qwen3.5-9b")
+    )
+    monkeypatch.setattr(
+        backend_fb,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(400, {"error": "unknown field"}), _FakeResp(200, ok_body)]),
+    )
+    res_fb = backend_fb.recognize(b"\x89PNG\r\n\x1a\nfake")
+    assert res_fb.text == "maïs"
+    assert len(sent_payloads) == 2
+    assert sent_payloads[0].get("reasoning_effort") == "none"
+    assert "reasoning_effort" not in sent_payloads[1]
+
+    # Next call skips reasoning_effort immediately without extra 400 roundtrip
+    sent_payloads.clear()
+    monkeypatch.setattr(
+        backend_fb,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, ok_body)]),
+    )
+    backend_fb.recognize(b"\x89PNG\r\n\x1a\nfake")
+    assert len(sent_payloads) == 1
+    assert "reasoning_effort" not in sent_payloads[0]
+
+    # 3. Cloud preset does NOT send reasoning_effort
+    sent_payloads.clear()
+    backend_cloud = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="openai",
+            api_base_url="https://api.openai.com/v1",
+            api_key="sk-x",
+            model="gpt-4o-mini",
+        )
+    )
+    monkeypatch.setattr(
+        backend_cloud,
+        "_make_client",
+        lambda url, timeout: _FakeClient([_FakeResp(200, ok_body)]),
+    )
+    backend_cloud.recognize(b"\x89PNG\r\n\x1a\nfake")
+    assert "reasoning_effort" not in sent_payloads[0]

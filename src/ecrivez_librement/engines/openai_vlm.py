@@ -22,6 +22,7 @@ from .base import (
 class OpenAICompatibleVLMBackend(RecognizerBackend):
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+        self._reasoning_effort_unsupported = False
 
     def _endpoint(self, suffix: str) -> str:
         base = self.config.api_base_url.strip().rstrip("/")
@@ -43,6 +44,14 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
     def _is_local_url(self, url: str) -> bool:
         host = (urlparse(url).hostname or "").lower()
         return host in ("localhost", "127.0.0.1", "::1")
+
+    def _should_disable_reasoning(self, url: str) -> bool:
+        if self._reasoning_effort_unsupported:
+            return False
+        if self.config.provider_preset == "lm_studio":
+            return True
+        parsed = urlparse(url)
+        return self._is_local_url(url) and parsed.port == 1234
 
     def _make_client(self, url: str, timeout: float) -> httpx.Client:
         # Bypass Windows system HTTP proxy (Clash/v2ray/etc.) for local servers
@@ -89,17 +98,27 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             ],
         }
 
+        sent_reasoning_effort = self._should_disable_reasoning(url)
+        if sent_reasoning_effort:
+            # LM Studio 0.4.x + Qwen3.5: disable CoT reasoning to avoid ~15x latency & empty content
+            payload["reasoning_effort"] = "none"
+
         t0 = time.perf_counter()
         try:
             with self._make_client(url, self.config.timeout_sec) as client:
                 resp = client.post(url, headers=self._headers(), json=payload)
+                if resp.status_code == 400 and sent_reasoning_effort:
+                    self._reasoning_effort_unsupported = True
+                    fallback_payload = dict(payload)
+                    fallback_payload.pop("reasoning_effort", None)
+                    resp = client.post(url, headers=self._headers(), json=fallback_payload)
         except httpx.ConnectError as exc:
             raise RuntimeError(
-                f"无法连接接口 ({url})。若使用本地 Ollama / LM Studio，请先确认服务已启动。"
+                f"无法连接接口 ({url})。若使用本地 LM Studio / llama.cpp / Ollama，请先确认服务已启动。"
             ) from exc
         except httpx.TimeoutException as exc:
             raise RuntimeError(
-                f"识别超时（>{self.config.timeout_sec:.0f}s）。若为本地模型首次加载，请稍后重试或在设置中调大超时。"
+                f"识别超时（>{self.config.timeout_sec:.0f}s）。若为 LM Studio JIT 首次冷加载或大模型启动，请稍后重试或在设置中调大超时。"
             ) from exc
         except httpx.HTTPError as exc:
             raise RuntimeError(f"网络请求失败：{exc}") from exc
