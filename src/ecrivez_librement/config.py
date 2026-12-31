@@ -58,13 +58,13 @@ SCRIPT_PRESETS: list[tuple[str, str, str]] = [
     ("zh_hant", "繁體中文", "Traditional Chinese (繁體中文)"),
     (
         "fr",
-        "Français (é è ê ë ï ç œ)",
-        "French cursive with exact diacritics (é, è, ê, ë, à, â, ç, î, ï, ô, ù, û, œ, æ)",
+        "Français (é è ê ë ï ü ç œ)",
+        "French (é è ê ë à â ç î ï ô ù û ü œ æ)",
     ),
     (
         "eo",
         "Esperanto (ĉ ĝ ĥ ĵ ŝ ŭ)",
-        "Esperanto with exact hat/breve letters (ĉ, ĝ, ĥ, ĵ, ŝ, ŭ, Ĉ, Ĝ, Ĥ, Ĵ, Ŝ, Ŭ)",
+        "Esperanto (ĉ ĝ ĥ ĵ ŝ ŭ Ĉ Ĝ Ĥ Ĵ Ŝ Ŭ)",
     ),
     ("en", "English", "English"),
     ("ja", "日本語", "Japanese (日本語: 漢字・ひらがな・カタカナ)"),
@@ -117,7 +117,7 @@ def build_languages_description(cfg: AppConfig) -> str:
         parts.append(extra)
     if not parts:
         return "Any handwritten script faithfully transcribed without coercion"
-    return "; ".join(parts)
+    return ", ".join(parts)
 
 
 def get_config_path() -> Path:

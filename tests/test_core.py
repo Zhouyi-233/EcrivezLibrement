@@ -88,7 +88,8 @@ def test_prompt_and_output_cleaning_multilingual() -> None:
         context_text="今天去买了",
         selected_scripts=cfg.selected_scripts,
     )
-    assert "Esperanto" in sys_p and "ï" in sys_p
+    assert "Esperanto" in sys_p and "ï" in sys_p and "ü" in sys_p
+    assert "Enabled scripts:" in sys_p and "Enabled scripts" not in user_p
     assert "今天去买了" in user_p
 
     # Strict script decoupling: disabling Esperanto removes ALL Esperanto rules/letters
@@ -101,16 +102,16 @@ def test_prompt_and_output_cleaning_multilingual() -> None:
     for forbidden in ("Esperanto", "ĉ", "ĝ", "ĥ", "ĵ", "ŝ", "ŭ", "breve"):
         assert forbidden not in sys_no_eo
         assert forbidden not in user_no_eo
-    assert "French" in sys_no_eo and "maïs" in sys_no_eo
+    assert "French" in sys_no_eo and "ü" in sys_no_eo and "maïs" in sys_no_eo
 
-    # Disabling French removes ALL French rules while keeping zh_hans + en clean
+    # Disabling French removes ALL French examples/letters while keeping zh_hans + en clean
     cfg_zh_en = AppConfig(selected_scripts=["zh_hans", "en"], languages_hint="")
     sys_zh_en, user_zh_en = build_prompts(
         mode=MODE_MULTILINGUAL,
         languages_hint=build_languages_description(cfg_zh_en),
         selected_scripts=cfg_zh_en.selected_scripts,
     )
-    for forbidden in ("French", "maïs", "Esperanto", "ĉ", "trait d'attaque"):
+    for forbidden in ("French", "maïs", "Esperanto", "ĉ", "ü"):
         assert forbidden not in sys_zh_en
         assert forbidden not in user_zh_en
 
@@ -398,5 +399,5 @@ def test_online_diaeresis_detection_and_anti_merge_rendering() -> None:
         selected_scripts=["zh_hans", "fr", "en"],
         visual_hints=[DIAERESIS_VISUAL_HINT],
     )
-    assert "Visual hint from stroke coordinates" in user_p
+    assert "Hint: Two horizontal dots (¨)" in user_p
     assert "Esperanto" not in sys_p
