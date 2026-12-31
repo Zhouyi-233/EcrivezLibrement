@@ -1044,3 +1044,26 @@ def test_refusal_meta_output_filtered_and_single_dot_guard() -> None:
     line.add_point(160.0, 100.0, 1.1, 0.5)
     assert not is_single_tiny_dot([line])
     assert not is_single_tiny_dot([dot, dot])
+
+
+def test_virtual_desktop_abs_mapping_and_clipboard_fallback_i18n() -> None:
+    from ecrivez_librement.platform.win32_input import _physical_to_virtual_desktop_abs
+
+    # Dual-monitor right-extended setup: 2560x1440 + 1920x1080 -> virtual desktop (0, 0, 4480, 1440)
+    ax, ay = _physical_to_virtual_desktop_abs(3480, 310, 0, 0, 4480, 1440)
+    assert abs(ax * 4479 / 65535.0 - 3480.0) <= 1.0
+    assert abs(ay * 1439 / 65535.0 - 310.0) <= 1.0
+
+    # Left-extended secondary monitor with negative X origin (-1920..2560)
+    lx, ly = _physical_to_virtual_desktop_abs(-960, 540, -1920, 0, 4480, 1440)
+    assert 0 < lx < 65535 and 0 < ly < 65535
+    assert abs((lx * 4479 / 65535.0) - 960.0) <= 1.0
+
+    # Clamping at edges
+    assert _physical_to_virtual_desktop_abs(-9999, -9999, 0, 0, 2560, 1440) == (0, 0)
+    assert _physical_to_virtual_desktop_abs(99999, 99999, 0, 0, 2560, 1440) == (65535, 65535)
+
+    # Non-editable fallback messages clearly mention clipboard across all 3 UI languages
+    assert "剪贴板" in tr("zh", "status_committed_skipped_click", ms="100", preview="hi")
+    assert "presse-papiers" in tr("fr", "status_committed_skipped_click", ms="100", preview="hi")
+    assert "clipboard" in tr("en", "status_committed_skipped_click", ms="100", preview="hi").lower()

@@ -53,6 +53,7 @@ from ..platform.win32_input import (
     apply_no_activate,
     clear_instance_hwnd,
     click_at,
+    copy_text_to_clipboard,
     find_editable_control_point,
     get_foreground_window,
     inject_text,
@@ -1152,20 +1153,32 @@ class FloatingInkWindow(QWidget):
             self._set_status(self._t("status_no_text"), color="#D97706")
             return
 
-        click_skipped = False
+        copied_only = False
         if was_fullscreen and self._is_fullscreen:
             if self.config.fullscreen_click_to_place and target_candidates:
-                # Temporarily hide overlay so UIA hit-test and optional click reach the underlying app
+                # Temporarily hide overlay so UIA hit-test and click reach the underlying app cleanly
                 self.hide()
                 QApplication.processEvents()
-                time.sleep(0.035)
-                editable_pt, _ct = find_editable_control_point(target_candidates)
+                time.sleep(0.055)
+                editable_pt, ct = find_editable_control_point(target_candidates)
                 if editable_pt is not None:
                     click_at(editable_pt[0], editable_pt[1])
-                    time.sleep(0.05)
+                    time.sleep(0.08)
+                    ok = inject_text(text, strategy=self.config.inject_strategy)
                 else:
-                    click_skipped = True
-                ok = inject_text(text, strategy=self.config.inject_strategy)
+                    # Non-editable area: copy to clipboard instead of injecting into stale focus
+                    copied_only = True
+                    ok = copy_text_to_clipboard(text)
+                try:
+                    log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            f"[{datetime.now().strftime('%H:%M:%S')}] "
+                            f"click_place first={target_candidates[0]} "
+                            f"hit={editable_pt} ct={ct} copied_only={copied_only}\n"
+                        )
+                except Exception:
+                    pass
                 if self.config.fullscreen_auto_hide:
                     # Retreat to compact floating writing pad instead of vanishing completely
                     self._exit_fullscreen(hide_window=False)
@@ -1186,20 +1199,21 @@ class FloatingInkWindow(QWidget):
                 time.sleep(0.025)
             ok = inject_text(text, strategy=self.config.inject_strategy)
 
-        prev_committed = self._last_committed_text
-        self._last_committed_text = text
-        self._last_commit_ts = time.monotonic()
-        fg = get_foreground_window()
-        if fg and fg != int(self.winId()):
-            self._last_commit_hwnd = fg
-        stripped = text.strip()
-        if stripped and stripped == prev_committed.strip():
-            # Break self-reinforcing retry loops (e.g. repeated misrecognition after user Backspaces)
-            self._context_buffer.clear()
-        elif len(stripped) >= 2:
-            # Skip isolated 1-char letters (like ï/ü/p) so they never bias the next unrelated letter
-            self._context_buffer.append(stripped)
-        self.rollback_btn.setEnabled(True)
+        if not copied_only:
+            prev_committed = self._last_committed_text
+            self._last_committed_text = text
+            self._last_commit_ts = time.monotonic()
+            fg = get_foreground_window()
+            if fg and fg != int(self.winId()):
+                self._last_commit_hwnd = fg
+            stripped = text.strip()
+            if stripped and stripped == prev_committed.strip():
+                # Break self-reinforcing retry loops (e.g. repeated misrecognition after user Backspaces)
+                self._context_buffer.clear()
+            elif len(stripped) >= 2:
+                # Skip isolated 1-char letters (like ï/ü/p) so they never bias the next unrelated letter
+                self._context_buffer.append(stripped)
+            self.rollback_btn.setEnabled(True)
 
         preview = text.replace("\n", " ↵ ")
         if len(preview) > 32:
@@ -1212,10 +1226,11 @@ class FloatingInkWindow(QWidget):
                 self._update_math_btn_style()
                 self.surface.update()
                 self.mode_changed.emit(self.config.mode)
-            status_key = "status_committed_skipped_click" if click_skipped else "status_committed"
+            status_key = "status_committed_skipped_click" if copied_only else "status_committed"
+            status_color = "#0284C7" if copied_only else "#059669"
             self._set_status(
                 self._t(status_key, ms=f"{result.latency_ms:.0f}", preview=preview),
-                color="#059669",
+                color=status_color,
             )
         else:
             self._set_status(self._t("status_inject_failed", preview=preview), color="#DC2626")

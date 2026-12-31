@@ -44,20 +44,39 @@ INPUT_HARDWARE = 2
 
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
 
 # UI Automation ControlType IDs
 UIA_BUTTON_CONTROL_TYPE = 50000
 UIA_CHECKBOX_CONTROL_TYPE = 50002
 UIA_EDIT_CONTROL_TYPE = 50004
 UIA_HYPERLINK_CONTROL_TYPE = 50005
-UIA_MENUITEM_CONTROL_TYPE = 50007
+UIA_LISTITEM_CONTROL_TYPE = 50007
+UIA_MENUITEM_CONTROL_TYPE = 50011
 UIA_RADIOBUTTON_CONTROL_TYPE = 50013
 UIA_TABITEM_CONTROL_TYPE = 50019
 UIA_TEXT_CONTROL_TYPE = 50020
+UIA_CUSTOM_CONTROL_TYPE = 50025
+UIA_GROUP_CONTROL_TYPE = 50026
 UIA_DOCUMENT_CONTROL_TYPE = 50030
+UIA_PANE_CONTROL_TYPE = 50033
 _EDITABLE_UIA_TYPES = {UIA_EDIT_CONTROL_TYPE, UIA_DOCUMENT_CONTROL_TYPE}
+_CONTAINER_UIA_TYPES = {
+    UIA_TEXT_CONTROL_TYPE,
+    UIA_GROUP_CONTROL_TYPE,
+    UIA_PANE_CONTROL_TYPE,
+    UIA_CUSTOM_CONTROL_TYPE,
+    UIA_LISTITEM_CONTROL_TYPE,
+}
 _BLOCKED_UIA_TYPES = {
     UIA_BUTTON_CONTROL_TYPE,
     UIA_CHECKBOX_CONTROL_TYPE,
@@ -149,6 +168,8 @@ if IS_WINDOWS:
     user32.SendInput.restype = wintypes.UINT
     user32.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
     user32.SetCursorPos.restype = wintypes.BOOL
+    user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+    user32.GetSystemMetrics.restype = ctypes.c_int
     user32.WindowFromPoint.argtypes = (wintypes.POINT,)
     user32.WindowFromPoint.restype = wintypes.HWND
     user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
@@ -401,6 +422,13 @@ def _set_clipboard_text(text: str) -> bool:
         user32.CloseClipboard()
 
 
+def copy_text_to_clipboard(text: str) -> bool:
+    """Copy plain Unicode text into the Windows clipboard without sending keystrokes."""
+    if not IS_WINDOWS or not text:
+        return False
+    return _set_clipboard_text(text)
+
+
 def inject_via_clipboard(text: str, restore_delay: float = 0.14) -> bool:
     """Fallback injection: backup clipboard -> Ctrl+V -> restore previous text."""
     if not IS_WINDOWS or not text:
@@ -446,6 +474,20 @@ def _get_uia_control_type(elem: ctypes.c_void_p) -> int:
     ct = ctypes.c_int(0)
     if get_ct(elem, ctypes.byref(ct)) == 0:
         return int(ct.value)
+    return 0
+
+
+def _get_uia_process_id(elem: ctypes.c_void_p) -> int:
+    ev = ctypes.cast(
+        ctypes.cast(elem, ctypes.POINTER(ctypes.c_void_p)).contents,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    get_pid = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+    )(ev[20])
+    pid = ctypes.c_int(0)
+    if get_pid(elem, ctypes.byref(pid)) == 0:
+        return int(pid.value)
     return 0
 
 
@@ -511,22 +553,25 @@ def find_editable_control_point(
                     ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
                 )(wvt[3])
 
+            self_pid = os.getpid()
             for px, py in points:
                 elem = ctypes.c_void_p()
                 try:
                     if elem_from_pt(uia, wintypes.POINT(int(px), int(py)), ctypes.byref(elem)) == 0 and elem.value:
+                        if _get_uia_process_id(elem) == self_pid:
+                            continue
                         ct = _get_uia_control_type(elem)
                         if ct in _EDITABLE_UIA_TYPES:
                             return (int(px), int(py)), ct
                         if ct in _BLOCKED_UIA_TYPES:
                             continue
-                        # Existing text nodes inside Chromium/Electron contenteditable/Edit inputs
-                        # often report ControlType=Text whose parent is Edit (50004).
-                        if ct == UIA_TEXT_CONTROL_TYPE and get_parent is not None:
+                        # Existing text / line-container nodes inside Chromium/Electron/Obsidian
+                        # editors (e.g. Text -> Group -> Edit) can sit several levels beneath Edit.
+                        if ct in _CONTAINER_UIA_TYPES and get_parent is not None:
                             cur = elem
                             elem = ctypes.c_void_p()  # ownership moved to cur
                             try:
-                                for _ in range(2):
+                                for _ in range(6):
                                     parent = ctypes.c_void_p()
                                     if get_parent(walker, cur, ctypes.byref(parent)) != 0 or not parent.value:
                                         break
@@ -560,17 +605,49 @@ def is_editable_control_at(x: int, y: int) -> tuple[bool, int]:
     return (pt is not None), ct
 
 
+def _physical_to_virtual_desktop_abs(
+    x: int,
+    y: int,
+    vx: int,
+    vy: int,
+    vw: int,
+    vh: int,
+) -> tuple[int, int]:
+    """Map physical screen pixel (x, y) to Win32 SendInput VIRTUALDESK [0..65535] coordinates."""
+    dx = int(round((int(x) - int(vx)) * 65535.0 / max(1, int(vw) - 1)))
+    dy = int(round((int(y) - int(vy)) * 65535.0 / max(1, int(vh) - 1)))
+    return max(0, min(65535, dx)), max(0, min(65535, dy))
+
+
 def click_at(x: int, y: int) -> bool:
-    """Move cursor to physical screen coordinates (x, y) and perform a single left-click."""
+    """Reliably move cursor to physical coordinates (x, y) across multi-monitor setups and click.
+
+    Uses both SetCursorPos and MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK with brief inter-event
+    delays so Chromium/Electron editors (e.g. Obsidian, VS Code, Chrome) always process hover/hit-test
+    and reposition the text caret instead of dropping 0ms synthetic down+up clicks.
+    """
     if not IS_WINDOWS:
         return False
-    if not user32.SetCursorPos(int(x), int(y)):
+    px, py = int(x), int(y)
+    vx = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+    vy = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+    vw = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+    vh = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    abs_x, abs_y = _physical_to_virtual_desktop_abs(px, py, vx, vy, vw, vh)
+
+    abs_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    user32.SetCursorPos(px, py)
+    if not _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=abs_x, dy=abs_y, dwFlags=abs_move))]):
         return False
-    events = [
-        INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)),
-        INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP)),
-    ]
-    return _send_inputs(events)
+    time.sleep(0.02)
+    if not _send_inputs(
+        [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=abs_x, dy=abs_y, dwFlags=abs_move | MOUSEEVENTF_LEFTDOWN))]
+    ):
+        return False
+    time.sleep(0.025)
+    return _send_inputs(
+        [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=abs_x, dy=abs_y, dwFlags=abs_move | MOUSEEVENTF_LEFTUP))]
+    )
 
 
 def inject_text(text: str, strategy: str = "auto") -> bool:
