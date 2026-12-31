@@ -820,3 +820,42 @@ def test_llama_cpp_ctl_model_scan_args_and_status(tmp_path: Path, monkeypatch: p
     stale_gen = ctl._current_warmup_gen() - 1
     assert not ctl.warmup_llama_server(port=8080, expected_gen=stale_gen)
     assert warmup_posts == []
+
+
+def test_vlm_security_auth_isolation_redaction_and_null_content() -> None:
+    from ecrivez_librement.engines.openai_vlm import OpenAICompatibleVLMBackend
+
+    # 1. Local preset NEVER sends leftover cloud API key in Authorization header
+    local_backend = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="lm_studio",
+            api_base_url="http://localhost:1234/v1",
+            api_key="sk-secret-cloud-key",
+        )
+    )
+    assert "Authorization" not in local_backend._headers("http://localhost:1234/v1/chat/completions")
+
+    # 2. Cloud preset sends Bearer token normally, and redacts secret if echoed in HTTP errors
+    cloud_backend = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="openai",
+            api_base_url="https://api.openai.com/v1",
+            api_key="sk-secret-cloud-key",
+        )
+    )
+    cloud_headers = cloud_backend._headers("https://api.openai.com/v1/chat/completions")
+    assert cloud_headers.get("Authorization") == "Bearer sk-secret-cloud-key"
+
+    class _ErrResp:
+        status_code = 401
+        text = "invalid key sk-secret-cloud-key"
+
+        def json(self):
+            return {"error": {"message": "Rejected token sk-secret-cloud-key"}}
+
+    err_msg = cloud_backend._format_http_error(_ErrResp())
+    assert "sk-secret-cloud-key" not in err_msg
+    assert "***" in err_msg
+
+    # 3. Null content from reasoning model must return "" (never literal "None")
+    assert cloud_backend._extract_content({"choices": [{"message": {"content": None}}]}) == ""

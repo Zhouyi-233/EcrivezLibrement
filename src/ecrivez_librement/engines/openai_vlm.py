@@ -10,6 +10,7 @@ import httpx
 
 from ..config import AppConfig, build_languages_description
 from ..ink.renderer import png_bytes_to_data_url
+from ..platform.win32_secret import DPAPI_PREFIX
 from .base import (
     MODE_MULTILINGUAL,
     RecognitionResult,
@@ -38,10 +39,17 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             base = base[: -len("/chat/completions")]
         return f"{base}{suffix}"
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, url: str = "") -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
+        # Never leak cloud API keys to local loopback inference presets
+        if (
+            url
+            and self._is_local_url(url)
+            and self.config.provider_preset in ("lm_studio", "llama_cpp", "ollama")
+        ):
+            return headers
         key = self.config.api_key.strip()
-        if key:
+        if key and not key.startswith(DPAPI_PREFIX):
             headers["Authorization"] = f"Bearer {key}"
         return headers
 
@@ -71,7 +79,8 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         url: str,
         payload: dict[str, Any],
     ) -> httpx.Response:
-        resp = client.post(url, headers=self._headers(), json=payload)
+        headers = self._headers(url)
+        resp = client.post(url, headers=headers, json=payload)
         if resp.status_code != 400:
             return resp
         has_reasoning = "reasoning_effort" in payload
@@ -85,7 +94,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         if has_reasoning:
             self._reasoning_effort_unsupported = True
             fallback_payload.pop("reasoning_effort", None)
-        return client.post(url, headers=self._headers(), json=fallback_payload)
+        return client.post(url, headers=headers, json=fallback_payload)
 
     def _make_client(self, url: str, timeout: float) -> httpx.Client:
         # Bypass Windows system HTTP proxy (Clash/v2ray/etc.) for local servers
@@ -211,7 +220,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         t0 = time.perf_counter()
         try:
             with self._make_client(models_url, min(10.0, self.config.timeout_sec)) as client:
-                resp = client.get(models_url, headers=self._headers())
+                resp = client.get(models_url, headers=self._headers(models_url))
             elapsed = (time.perf_counter() - t0) * 1000.0
             if resp.status_code == 200:
                 payload = resp.json()
@@ -232,7 +241,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             with self._make_client(chat_url, min(12.0, self.config.timeout_sec)) as client:
                 ping = client.post(
                     chat_url,
-                    headers=self._headers(),
+                    headers=self._headers(chat_url),
                     json={
                         "model": self.config.model.strip(),
                         "max_tokens": 8,
@@ -257,6 +266,8 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             return ""
         msg = choices[0].get("message") or {}
         content = msg.get("content", "")
+        if content is None:
+            return ""
         if isinstance(content, list):
             parts = [
                 item.get("text", "")
@@ -266,8 +277,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             return "".join(parts)
         return str(content)
 
-    @staticmethod
-    def _format_http_error(resp: httpx.Response) -> str:
+    def _format_http_error(self, resp: httpx.Response) -> str:
         detail = ""
         try:
             body = resp.json()
@@ -279,6 +289,10 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                     detail = str(err)
         except Exception:
             detail = resp.text[:180].strip()
+
+        secret = self.config.api_key.strip()
+        if secret and detail:
+            detail = detail.replace(secret, "***")
 
         if resp.status_code == 401:
             return f"认证失败 (401)：请检查 API Key 是否正确。{detail}"
