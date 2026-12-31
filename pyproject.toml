@@ -39,6 +39,11 @@ packaging = [
 [project.scripts]
 ecrivez-librement = "ecrivez_librement.main:main"
 
+[project.urls]
+Homepage = "https://github.com/Zhouyi-233/EcrivezLibrement"
+Repository = "https://github.com/Zhouyi-233/EcrivezLibrement"
+Issues = "https://github.com/Zhouyi-233/EcrivezLibrement/issues"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

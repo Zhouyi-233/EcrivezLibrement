@@ -66,7 +66,7 @@
 
 ### 方式 B：从源码运行（Python 3.11+）
 ```powershell
-git clone <your-repo-url> EcrivezLibrement
+git clone https://github.com/Zhouyi-233/EcrivezLibrement.git
 cd EcrivezLibrement
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"

@@ -66,7 +66,7 @@ Download `EcrivezLibrement-win64-portable.zip` from [Releases](../../releases), 
 
 ### Option B: Run from Source (Python 3.11+)
 ```powershell
-git clone <your-repo-url> EcrivezLibrement
+git clone https://github.com/Zhouyi-233/EcrivezLibrement.git
 cd EcrivezLibrement
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
