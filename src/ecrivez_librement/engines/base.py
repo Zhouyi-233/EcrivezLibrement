@@ -60,9 +60,12 @@ SCRIPT_PROMPT_RULES: dict[str, str] = {
 
 DIAERESIS_VISUAL_HINT = (
     "Visual hint from stroke coordinates: Two distinct horizontal floating dots (diaeresis/tréma ¨) "
-    "were explicitly drawn above a letter. If this is a Latin word/letter, you MUST preserve the diaeresis "
-    "(e.g. ï in maïs/naïf, ë in Noël, ü — NEVER normalize it to a higher-frequency unaccented word like 'mais' or plain 'i'); "
-    "if it is a Chinese character, transcribe normally."
+    "were explicitly drawn above a letter. If this is a Latin word/letter, you MUST preserve the diaeresis ¨ "
+    "(never simplify to plain ASCII like 'mais' or 'i') AND match the exact base letter by stroke shape: "
+    "2 vertical peaks joined by a bottom U-cup + ¨ -> 'ü'; "
+    "1 single vertical stem + ¨ -> 'ï' (e.g. maïs, naïf); "
+    "curved/looped 'e' + ¨ -> 'ë' (e.g. Noël). "
+    "If it is a Chinese character, transcribe normally."
 )
 
 
