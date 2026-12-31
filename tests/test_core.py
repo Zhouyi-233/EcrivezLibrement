@@ -1148,3 +1148,36 @@ def test_engine_errors_localized_across_zh_fr_en() -> None:
     assert not ok_fr and "API Base URL" in msg_fr and "Paramètres" in msg_fr
     ok_en, msg_en = OpenAICompatibleVLMBackend(AppConfig(ui_language="en", api_base_url="")).test_connection()
     assert not ok_en and "Settings" in msg_en
+
+
+def test_context_buffer_anti_contamination_guards() -> None:
+    from ecrivez_librement.ink.context import ContextBuffer
+
+    buf = ContextBuffer(maxlen=6, max_chars=30, ttl_sec=18.0)
+
+    # Disabled returns empty even after recording
+    buf.record_commit("hello", prev_committed="", hwnd=100, now=10.0)
+    assert buf.get(enabled=False, current_hwnd=100, now=11.0) == ""
+    assert buf.get(enabled=True, current_hwnd=100, now=11.0) == "hello"
+
+    # ASCII words join with spaces; CJK joins directly; single chars are skipped
+    buf.record_commit("world", prev_committed="hello", hwnd=100, now=12.0)
+    buf.record_commit("x", prev_committed="world", hwnd=100, now=13.0)
+    buf.record_commit("你好", prev_committed="x", hwnd=100, now=14.0)
+    assert buf.get(enabled=True, current_hwnd=100, now=15.0) == "hello world你好"
+
+    # Rollback pop removes latest matching chunk
+    buf.pop_if_matches("你好")
+    assert buf.get(enabled=True, current_hwnd=100, now=15.5) == "hello world"
+
+    # Repeating the exact same word breaks retry loop by clearing buffer
+    buf.record_commit("world", prev_committed="world", hwnd=100, now=16.0)
+    assert buf.get(enabled=True, current_hwnd=100, now=16.5) == ""
+
+    # Switching foreground window invalidates buffer
+    buf.record_commit("bonjour", prev_committed="", hwnd=100, now=20.0)
+    assert buf.get(enabled=True, current_hwnd=200, self_hwnd=999, now=21.0) == ""
+
+    # Stale timeout (> 18s) invalidates buffer
+    buf.record_commit("merci", prev_committed="", hwnd=200, now=30.0)
+    assert buf.get(enabled=True, current_hwnd=200, now=49.0) == ""

@@ -3,15 +3,9 @@
 from __future__ import annotations
 
 import ctypes
-import sys
-import tempfile
 import time
-from collections import deque
-from copy import deepcopy
-from datetime import datetime
-from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QMouseEvent, QPainter, QPainterPath, QPen, QTabletEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,17 +18,16 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME
-from ..config import AppConfig, build_languages_description, save_config
+from ..config import AppConfig, save_config
 from ..engines.base import (
-    DIAERESIS_VISUAL_HINT,
     MODE_MATH_LATEX,
     MODE_MULTILINGUAL,
     RecognitionResult,
 )
-from ..engines.router import backend_display_label, create_backend
+from ..engines.router import backend_display_label
 from ..i18n import tr
-from ..ink.gestures import detect_diaeresis_pairs, detect_scribble_erase, is_single_tiny_dot
-from ..ink.renderer import render_strokes_to_png
+from ..ink.context import ContextBuffer
+from ..ink.gestures import detect_scribble_erase
 from ..ink.stroke import Stroke, StrokeHistory, union_bbox
 from ..platform.win32_input import (
     IS_WINDOWS,
@@ -75,6 +68,7 @@ from .icons import (
 )
 from .settings import SettingsDialog
 from .sound import play_commit_sound, warm_up_sound
+from .worker import RecognizeWorker, append_debug_log
 
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -82,87 +76,6 @@ if IS_WINDOWS:
 HOTKEY_TOGGLE_ID = 1001
 HOTKEY_FULLSCREEN_ID = 1002
 HOTKEY_MODE_ID = 1003
-
-
-class _RecognizeWorker(QThread):
-    succeeded = Signal(object, object, bool, object)  # (result, strokes, was_fullscreen, target_candidates)
-    failed = Signal(str, object)  # (error_msg, list[Stroke])
-
-    def __init__(
-        self,
-        config: AppConfig,
-        strokes: list[Stroke],
-        mode: str,
-        context_text: str,
-        was_fullscreen: bool = False,
-        target_candidates: list[tuple[int, int]] | None = None,
-    ) -> None:
-        super().__init__()
-        self._config = deepcopy(config)
-        self._strokes = strokes
-        self._mode = mode
-        self._context_text = context_text
-        self._was_fullscreen = was_fullscreen
-        self._target_candidates = target_candidates or []
-
-    def run(self) -> None:
-        try:
-            diaeresis_pairs: list[tuple[int, int]] = []
-            visual_hints: list[str] = []
-            if self._mode == MODE_MULTILINGUAL:
-                scripts = self._config.selected_scripts or []
-                if (not scripts) or ("fr" in scripts):
-                    diaeresis_pairs = detect_diaeresis_pairs(self._strokes)
-                    if diaeresis_pairs:
-                        visual_hints.append(DIAERESIS_VISUAL_HINT)
-
-            png_bytes = render_strokes_to_png(
-                self._strokes,
-                base_stroke_width=self._config.stroke_width,
-                diaeresis_pairs=diaeresis_pairs,
-            )
-            if self._config.debug_logging:
-                try:
-                    Path(tempfile.gettempdir(), "ecrivez_librement_last_ink.png").write_bytes(png_bytes)
-                except Exception:
-                    pass
-            backend = create_backend(self._config)
-            result = backend.recognize(
-                image_png=png_bytes,
-                mode=self._mode,
-                languages_hint=build_languages_description(self._config),
-                context_text=self._context_text,
-                math_wrap=self._config.math_wrap,
-                selected_scripts=self._config.selected_scripts,
-                visual_hints=visual_hints or None,
-            )
-            # Guard against VLM captioning hallucinations on an accidental single tiny pen tap
-            # (keeps deliberate single-char punctuation like '.' or '。', blocks multi-word prose)
-            if self._mode == MODE_MULTILINGUAL and result.text and is_single_tiny_dot(self._strokes):
-                stripped_out = result.text.strip()
-                if len(stripped_out) > 3 or any(ch.isspace() for ch in stripped_out):
-                    result.text = ""
-            if self._config.debug_logging:
-                try:
-                    log_line = (
-                        f"[{datetime.now().strftime('%H:%M:%S')}] "
-                        f"mode={self._mode} has_diaeresis={bool(diaeresis_pairs)} "
-                        f"pairs={diaeresis_pairs} latency={result.latency_ms:.0f}ms "
-                        f"text={result.text!r}\n"
-                    )
-                    log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
-                    if log_path.exists() and log_path.stat().st_size > 65536:
-                        tail = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-80:]
-                        log_path.write_text("\n".join(tail) + "\n", encoding="utf-8")
-                    with log_path.open("a", encoding="utf-8") as fh:
-                        fh.write(log_line)
-                    if sys.stderr is not None:
-                        sys.stderr.write(log_line)
-                except Exception:
-                    pass
-            self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
-        except Exception as exc:
-            self.failed.emit(str(exc), self._strokes)
 
 
 class InkSurface(QWidget):
@@ -403,12 +316,10 @@ class FloatingInkWindow(QWidget):
         self._is_fullscreen = False
         self._saved_normal_geometry: QRect | None = None
 
-        self._active_workers: list[_RecognizeWorker] = []
+        self._active_workers: list[RecognizeWorker] = []
         self._pending_jobs = 0
         self._last_committed_text = ""
-        self._context_buffer: deque[str] = deque(maxlen=6)
-        self._last_commit_ts = 0.0
-        self._last_commit_hwnd = 0
+        self._context_buffer = ContextBuffer(maxlen=6, max_chars=30, ttl_sec=18.0)
         self._toggle_hotkey_ok = False
         self._fullscreen_hotkey_ok = False
         self._mode_hotkey_ok = False
@@ -1020,24 +931,11 @@ class FloatingInkWindow(QWidget):
         self._set_status(self._t("status_mode_switched", label=label), color="#0F766E")
 
     def _current_context(self) -> str:
-        if not self.config.context_enabled or not self._context_buffer:
-            return ""
-        if time.monotonic() - self._last_commit_ts > 18.0:
-            self._context_buffer.clear()
-            return ""
-        fg = get_foreground_window()
-        if self._last_commit_hwnd and fg and fg != int(self.winId()) and fg != self._last_commit_hwnd:
-            self._context_buffer.clear()
-            return ""
-        joined = ""
-        for chunk in self._context_buffer:
-            if not joined:
-                joined = chunk
-            elif joined[-1].isascii() and chunk[0].isascii():
-                joined += " " + chunk
-            else:
-                joined += chunk
-        return joined[-30:]
+        return self._context_buffer.get(
+            enabled=self.config.context_enabled,
+            current_hwnd=get_foreground_window(),
+            self_hwnd=int(self.winId()),
+        )
 
     def _surface_to_physical(self, x: float, y: float) -> tuple[int, int]:
         global_pt = self.surface.mapToGlobal(QPoint(int(round(x)), int(round(y))))
@@ -1123,7 +1021,7 @@ class FloatingInkWindow(QWidget):
         model_label = backend_display_label(self.config, self._t("model_unset"))
         self._set_status(self._t("status_recognizing", model=model_label), color="#0284C7")
 
-        worker = _RecognizeWorker(
+        worker = RecognizeWorker(
             config=self.config,
             strokes=snapshot,
             mode=self.config.mode,
@@ -1137,7 +1035,7 @@ class FloatingInkWindow(QWidget):
         self._active_workers.append(worker)
         worker.start()
 
-    def _cleanup_worker(self, worker: _RecognizeWorker) -> None:
+    def _cleanup_worker(self, worker: RecognizeWorker) -> None:
         if worker in self._active_workers:
             self._active_workers.remove(worker)
         self._pending_jobs = max(0, self._pending_jobs - 1)
@@ -1171,17 +1069,11 @@ class FloatingInkWindow(QWidget):
                     # Non-editable area: copy to clipboard instead of injecting into stale focus
                     copied_only = True
                     ok = copy_text_to_clipboard(text)
-                if self.config.debug_logging:
-                    try:
-                        log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
-                        with log_path.open("a", encoding="utf-8") as fh:
-                            fh.write(
-                                f"[{datetime.now().strftime('%H:%M:%S')}] "
-                                f"click_place first={target_candidates[0]} "
-                                f"hit={editable_pt} ct={ct} copied_only={copied_only}\n"
-                            )
-                    except Exception:
-                        pass
+                append_debug_log(
+                    f"click_place first={target_candidates[0]} "
+                    f"hit={editable_pt} ct={ct} copied_only={copied_only}",
+                    enabled=self.config.debug_logging,
+                )
                 if self.config.fullscreen_auto_hide:
                     # Retreat to compact floating writing pad instead of vanishing completely
                     self._exit_fullscreen(hide_window=False)
@@ -1205,17 +1097,12 @@ class FloatingInkWindow(QWidget):
         if not copied_only:
             prev_committed = self._last_committed_text
             self._last_committed_text = text
-            self._last_commit_ts = time.monotonic()
-            fg = get_foreground_window()
-            if fg and fg != int(self.winId()):
-                self._last_commit_hwnd = fg
-            stripped = text.strip()
-            if stripped and stripped == prev_committed.strip():
-                # Break self-reinforcing retry loops (e.g. repeated misrecognition after user Backspaces)
-                self._context_buffer.clear()
-            elif len(stripped) >= 2:
-                # Skip isolated 1-char letters (like ï/ü/p) so they never bias the next unrelated letter
-                self._context_buffer.append(stripped)
+            self._context_buffer.record_commit(
+                text=text,
+                prev_committed=prev_committed,
+                hwnd=get_foreground_window(),
+                self_hwnd=int(self.winId()),
+            )
             self.rollback_btn.setEnabled(True)
 
         preview = text.replace("\n", " ↵ ")
@@ -1247,8 +1134,7 @@ class FloatingInkWindow(QWidget):
             return
         count = len(self._last_committed_text)
         send_backspaces(count)
-        if self._context_buffer and self._context_buffer[-1] == self._last_committed_text.strip():
-            self._context_buffer.pop()
+        self._context_buffer.pop_if_matches(self._last_committed_text)
         self._last_committed_text = ""
         self.rollback_btn.setEnabled(False)
         self.surface.restore_last_submitted()
