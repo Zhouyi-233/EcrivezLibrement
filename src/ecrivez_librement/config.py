@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import APP_SLUG
+from .platform.win32_secret import decrypt_secret, encrypt_secret
 
 DEFAULT_PRESET_ID = "lm_studio"
 
@@ -150,6 +151,8 @@ def load_config(path: Path | None = None) -> AppConfig:
                 filtered["languages_hint"] = ""
         if filtered.get("engine_type") == "rapidocr":
             filtered["engine_type"] = "vlm"
+        if "api_key" in filtered:
+            filtered["api_key"] = decrypt_secret(str(filtered.get("api_key") or ""))
         raw_preset = str(filtered.get("provider_preset", ""))
         if raw_preset in LEGACY_PRESET_MAP:
             filtered["provider_preset"] = LEGACY_PRESET_MAP[raw_preset]
@@ -163,8 +166,10 @@ def load_config(path: Path | None = None) -> AppConfig:
 def save_config(cfg: AppConfig, path: Path | None = None) -> Path:
     cfg_path = path or get_config_path()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    data = asdict(cfg)
+    data["api_key"] = encrypt_secret(str(data.get("api_key") or ""))
     cfg_path.write_text(
-        json.dumps(asdict(cfg), ensure_ascii=False, indent=2),
+        json.dumps(data, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return cfg_path

@@ -127,6 +127,10 @@ def test_output_cleaning_math_latex_wrappers() -> None:
 
 
 def test_config_roundtrip(tmp_path: Path) -> None:
+    import json
+    import sys
+    from ecrivez_librement.platform.win32_secret import DPAPI_PREFIX, decrypt_secret
+
     cfg_file = tmp_path / "config.json"
     cfg = AppConfig(
         api_base_url="https://example.com/v1",
@@ -137,12 +141,30 @@ def test_config_roundtrip(tmp_path: Path) -> None:
         debounce_ms=650,
     )
     save_config(cfg, cfg_file)
+
+    # On Windows, API key on disk MUST be DPAPI-encrypted (never plaintext)
+    raw_disk = json.loads(cfg_file.read_text(encoding="utf-8"))
+    if sys.platform == "win32":
+        assert raw_disk["api_key"].startswith(DPAPI_PREFIX)
+        assert "sk-test-123" not in cfg_file.read_text(encoding="utf-8")
+
     loaded = load_config(cfg_file)
     assert loaded.api_base_url == "https://example.com/v1"
     assert loaded.api_key == "sk-test-123"
     assert loaded.ui_language == "fr"
     assert loaded.fullscreen_opacity == pytest.approx(0.18)
     assert loaded.debounce_ms == 650
+
+    # Empty API key stays empty string (clean for local-only users)
+    empty_file = tmp_path / "empty.json"
+    save_config(AppConfig(api_key=""), empty_file)
+    assert json.loads(empty_file.read_text(encoding="utf-8"))["api_key"] == ""
+
+    # Legacy plaintext config still loads and corrupted dpapi blob fails safe to ""
+    legacy_file = tmp_path / "legacy.json"
+    legacy_file.write_text(json.dumps({"api_key": "sk-legacy-plain"}), encoding="utf-8")
+    assert load_config(legacy_file).api_key == "sk-legacy-plain"
+    assert decrypt_secret(f"{DPAPI_PREFIX}not-valid-base64!!!") == ""
 
 
 def test_trilingual_placeholders_and_i18n() -> None:
