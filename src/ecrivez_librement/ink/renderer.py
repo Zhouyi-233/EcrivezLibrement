@@ -70,7 +70,7 @@ def render_strokes_to_png(
         ]
         if len(pts) == 1:
             cx, cy, pr = pts[0]
-            r = max(2.0, base_stroke_width * w_scale * (0.55 + 0.75 * pr) * 0.5 * ss)
+            r = max(2.6 * ss, base_stroke_width * w_scale * (0.62 + 0.68 * pr) * 0.62 * ss)
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=ink_rgb)
             continue
 
