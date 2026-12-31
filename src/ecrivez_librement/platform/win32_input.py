@@ -74,6 +74,7 @@ VK_RETURN = 0x0D
 VK_CONTROL = 0x11
 VK_SPACE = 0x20
 VK_F = 0x46
+VK_M = 0x4D
 VK_V = 0x56
 
 # Clipboard constants

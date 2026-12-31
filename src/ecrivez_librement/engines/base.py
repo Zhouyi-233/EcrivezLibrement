@@ -38,9 +38,10 @@ def build_prompts(
             "Rules:\n"
             "1. Output ONLY the raw LaTeX expression.\n"
             "2. Do NOT include markdown code fences, explanations, or surrounding prose.\n"
-            "3. Preserve mathematical symbols, fractions, integrals, subscripts, and superscripts faithfully."
+            "3. ALWAYS use standard LaTeX backslash commands (\\frac, \\sqrt, \\pm, \\int, \\sum, \\lim, \\sin, \\cos, \\log, \\ln, \\infty, \\pi, \\to, etc.) — NEVER output Unicode shortcuts (√, ±, ∫, ², π) and NEVER omit the leading backslash on operators like \\lim.\n"
+            "4. Preserve mathematical symbols, fractions, integrals, limits, subscripts, and superscripts faithfully."
         )
-        user_prompt = "Transcribe this handwritten math formula into raw LaTeX."
+        user_prompt = "Transcribe this handwritten math formula into strict standard LaTeX:"
         return system_prompt, user_prompt
 
     system_prompt = (

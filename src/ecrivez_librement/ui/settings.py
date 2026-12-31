@@ -139,6 +139,14 @@ class SettingsDialog(QDialog):
         self.mode_combo.addItem("", MODE_MATH_LATEX)
         uf.addRow(self.lbl_mode, self.mode_combo)
 
+        self.lbl_math_wrap = QLabel()
+        self.math_wrap_combo = QComboBox()
+        self.math_wrap_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.math_wrap_combo.addItem("", "inline")
+        self.math_wrap_combo.addItem("", "block")
+        self.math_wrap_combo.addItem("", "raw")
+        uf.addRow(self.lbl_math_wrap, self.math_wrap_combo)
+
         self.lbl_scripts = QLabel()
         scripts_widget = QWidget()
         scripts_grid = QGridLayout(scripts_widget)
@@ -215,13 +223,6 @@ class SettingsDialog(QDialog):
         self.lbl_context = QLabel()
         self.context_chk = QCheckBox()
         uf.addRow(self.lbl_context, self.context_chk)
-
-        self.lbl_math_wrap = QLabel()
-        self.math_wrap_combo = QComboBox()
-        self.math_wrap_combo.addItem("", "inline")
-        self.math_wrap_combo.addItem("", "block")
-        self.math_wrap_combo.addItem("", "raw")
-        uf.addRow(self.lbl_math_wrap, self.math_wrap_combo)
 
         self.lbl_inject = QLabel()
         self.inject_combo = QComboBox()

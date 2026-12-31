@@ -34,6 +34,7 @@ from ..platform.win32_input import (
     MOD_NOREPEAT,
     MOD_SHIFT,
     VK_F,
+    VK_M,
     VK_SPACE,
     WM_ACTIVATE,
     WM_CHAR,
@@ -64,6 +65,7 @@ if IS_WINDOWS:
 
 HOTKEY_TOGGLE_ID = 1001
 HOTKEY_FULLSCREEN_ID = 1002
+HOTKEY_MODE_ID = 1003
 
 
 class _RecognizeWorker(QThread):
@@ -351,6 +353,7 @@ class FloatingInkWindow(QWidget):
         self._last_commit_ts = 0.0
         self._toggle_hotkey_ok = False
         self._fullscreen_hotkey_ok = False
+        self._mode_hotkey_ok = False
         self._toggle_msg_id = register_toggle_window_message()
         self._last_external_hwnd = 0
 
@@ -748,6 +751,10 @@ class FloatingInkWindow(QWidget):
             self._fullscreen_hotkey_ok = register_global_hotkey(
                 hwnd, HOTKEY_FULLSCREEN_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F
             )
+        if not self._mode_hotkey_ok:
+            self._mode_hotkey_ok = register_global_hotkey(
+                hwnd, HOTKEY_MODE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_M
+            )
 
     def nativeEvent(self, eventType, message):
         if IS_WINDOWS:
@@ -772,6 +779,9 @@ class FloatingInkWindow(QWidget):
                         return True, 0
                     if msg.wParam == HOTKEY_FULLSCREEN_ID:
                         self.toggle_fullscreen()
+                        return True, 0
+                    if msg.wParam == HOTKEY_MODE_ID:
+                        self.toggle_mode()
                         return True, 0
             except Exception:
                 pass
@@ -1136,3 +1146,6 @@ class FloatingInkWindow(QWidget):
         if self._fullscreen_hotkey_ok:
             unregister_global_hotkey(hwnd, HOTKEY_FULLSCREEN_ID)
             self._fullscreen_hotkey_ok = False
+        if self._mode_hotkey_ok:
+            unregister_global_hotkey(hwnd, HOTKEY_MODE_ID)
+            self._mode_hotkey_ok = False
