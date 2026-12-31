@@ -25,6 +25,23 @@ Choosing the French **`-ez` conjugation** (the *vous* imperative of *écrire*) c
 
 ---
 
+## Live Demos
+
+| French Cursive · `Écrivez librement` | Mixed Chinese + French & Diaereses (`maïs`, `Noël`) |
+| :---: | :---: |
+| ![French cursive demo](docs/assets/demo_french_cursive.gif) | ![Multilingual mixed demo](docs/assets/demo_multilingual_mixed.gif) |
+
+| Handwritten LaTeX Math · Obsidian Live Preview | Scribble-to-Erase |
+| :---: | :---: |
+| ![LaTeX math demo](docs/assets/demo_latex_math.gif) | ![Scribble-to-erase demo](docs/assets/demo_scribble_erase.gif) |
+
+<p align="center">
+  <strong>Fullscreen Free-Writing Overlay (<code>Alt + Shift + F</code>)</strong><br/>
+  <img src="docs/assets/demo_fullscreen.gif" alt="Fullscreen free-writing demo" width="720" />
+</p>
+
+---
+
 ## Key Features
 
 ### Handwriting & Desktop UX

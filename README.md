@@ -25,6 +25,23 @@
 
 ---
 
+## 实战演示
+
+| 法语花体 · `Écrivez librement` | 中法混写 + 分音符 · `今天吃了maïs和Noël蛋糕` |
+| :---: | :---: |
+| ![法语花体演示](docs/assets/demo_french_cursive.gif) | ![中法混写与分音符演示](docs/assets/demo_multilingual_mixed.gif) |
+
+| 手写公式转 LaTeX · Obsidian 实时渲染 | 涂抹擦除 · Scribble-to-Erase |
+| :---: | :---: |
+| ![LaTeX 数学公式演示](docs/assets/demo_latex_math.gif) | ![涂抹擦除演示](docs/assets/demo_scribble_erase.gif) |
+
+<p align="center">
+  <strong>全屏自由书写 · 隔屏落笔直接上屏（<code>Alt + Shift + F</code>）</strong><br/>
+  <img src="docs/assets/demo_fullscreen.gif" alt="全屏自由书写演示" width="720" />
+</p>
+
+---
+
 ## 核心特性
 
 ### 书写与交互体验
