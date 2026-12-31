@@ -94,7 +94,7 @@ class AppConfig:
     inject_strategy: str = "auto"  # "auto" | "unicode" | "clipboard"
     math_wrap: str = "inline"  # "inline" ($...$) | "block" ($$...$$) | "raw"
     math_auto_return: bool = False
-    context_enabled: bool = True
+    context_enabled: bool = False
     timeout_sec: float = 20.0
     canvas_opacity: float = 0.94
     fullscreen_opacity: float = 0.22

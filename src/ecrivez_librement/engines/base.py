@@ -125,7 +125,8 @@ def build_prompts(
     cleaned_ctx = context_text.strip()
     if cleaned_ctx:
         parts.append(
-            f"Preceding text for disambiguation ONLY (do NOT repeat it in your output): {cleaned_ctx[-30:]}"
+            f"Optional recent text (weak hint ONLY if strokes are genuinely ambiguous AND in the SAME language; "
+            f"NEVER override clear drawn strokes and NEVER repeat it): {cleaned_ctx[-30:]}"
         )
     parts.append("Transcribe the exact characters/words drawn in the image:")
     return system_prompt, "\n".join(parts)

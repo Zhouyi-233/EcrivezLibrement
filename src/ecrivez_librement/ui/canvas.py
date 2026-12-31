@@ -378,8 +378,9 @@ class FloatingInkWindow(QWidget):
         self._active_workers: list[_RecognizeWorker] = []
         self._pending_jobs = 0
         self._last_committed_text = ""
-        self._context_buffer: deque[str] = deque(maxlen=60)
+        self._context_buffer: deque[str] = deque(maxlen=6)
         self._last_commit_ts = 0.0
+        self._last_commit_hwnd = 0
         self._toggle_hotkey_ok = False
         self._fullscreen_hotkey_ok = False
         self._mode_hotkey_ok = False
@@ -979,6 +980,7 @@ class FloatingInkWindow(QWidget):
         self.config.mode = (
             MODE_MATH_LATEX if self.config.mode == MODE_MULTILINGUAL else MODE_MULTILINGUAL
         )
+        self._context_buffer.clear()
         save_config(self.config)
         self._apply_config_to_ui()
         self.mode_changed.emit(self.config.mode)
@@ -990,12 +992,24 @@ class FloatingInkWindow(QWidget):
         self._set_status(self._t("status_mode_switched", label=label), color="#0F766E")
 
     def _current_context(self) -> str:
-        if not self.config.context_enabled:
+        if not self.config.context_enabled or not self._context_buffer:
             return ""
-        if time.monotonic() - self._last_commit_ts > 45.0:
+        if time.monotonic() - self._last_commit_ts > 18.0:
             self._context_buffer.clear()
             return ""
-        return "".join(self._context_buffer)
+        fg = get_foreground_window()
+        if self._last_commit_hwnd and fg and fg != int(self.winId()) and fg != self._last_commit_hwnd:
+            self._context_buffer.clear()
+            return ""
+        joined = ""
+        for chunk in self._context_buffer:
+            if not joined:
+                joined = chunk
+            elif joined[-1].isascii() and chunk[0].isascii():
+                joined += " " + chunk
+            else:
+                joined += chunk
+        return joined[-30:]
 
     def _surface_to_physical(self, x: float, y: float) -> tuple[int, int]:
         global_pt = self.surface.mapToGlobal(QPoint(int(round(x)), int(round(y))))
@@ -1147,10 +1161,19 @@ class FloatingInkWindow(QWidget):
                 time.sleep(0.025)
             ok = inject_text(text, strategy=self.config.inject_strategy)
 
+        prev_committed = self._last_committed_text
         self._last_committed_text = text
         self._last_commit_ts = time.monotonic()
-        for ch in text:
-            self._context_buffer.append(ch)
+        fg = get_foreground_window()
+        if fg and fg != int(self.winId()):
+            self._last_commit_hwnd = fg
+        stripped = text.strip()
+        if stripped and stripped == prev_committed.strip():
+            # Break self-reinforcing retry loops (e.g. repeated misrecognition after user Backspaces)
+            self._context_buffer.clear()
+        elif len(stripped) >= 2:
+            # Skip isolated 1-char letters (like ï/ü/p) so they never bias the next unrelated letter
+            self._context_buffer.append(stripped)
         self.rollback_btn.setEnabled(True)
 
         preview = text.replace("\n", " ↵ ")
@@ -1181,7 +1204,7 @@ class FloatingInkWindow(QWidget):
             return
         count = len(self._last_committed_text)
         send_backspaces(count)
-        for _ in range(min(count, len(self._context_buffer))):
+        if self._context_buffer and self._context_buffer[-1] == self._last_committed_text.strip():
             self._context_buffer.pop()
         self._last_committed_text = ""
         self.rollback_btn.setEnabled(False)
