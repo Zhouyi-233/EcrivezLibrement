@@ -1017,6 +1017,44 @@ def test_multichannel_compat_gemini_ollama_and_openai_reasoning(monkeypatch: pyt
     assert len(sent) == 1
     assert "max_completion_tokens" in sent[0] and "temperature" not in sent[0]
 
+    # New backend for same (preset, url, model) reuses learned compat; changing model starts fresh
+    from ecrivez_librement.engines.openai_vlm import clear_endpoint_compat_cache
+
+    sent.clear()
+    oai_same = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="openai",
+            api_base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            model="o4-mini",
+        )
+    )
+    monkeypatch.setattr(
+        oai_same,
+        "_make_client",
+        lambda url, timeout: _Client([_Resp(200, {"choices": [{"message": {"content": "ok2"}}]})]),
+    )
+    assert oai_same.recognize(b"\x89PNG\r\n\x1a\nfake").text == "ok2"
+    assert "max_completion_tokens" in sent[0] and "temperature" not in sent[0]
+
+    sent.clear()
+    oai_diff = OpenAICompatibleVLMBackend(
+        AppConfig(
+            provider_preset="openai",
+            api_base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            model="gpt-4o-mini",
+        )
+    )
+    monkeypatch.setattr(
+        oai_diff,
+        "_make_client",
+        lambda url, timeout: _Client([_Resp(200, {"choices": [{"message": {"content": "ok3"}}]})]),
+    )
+    assert oai_diff.recognize(b"\x89PNG\r\n\x1a\nfake").text == "ok3"
+    assert "max_tokens" in sent[0] and "temperature" in sent[0]
+    clear_endpoint_compat_cache()
+
 
 def test_refusal_meta_output_filtered_and_single_dot_guard() -> None:
     from ecrivez_librement.ink.gestures import is_single_tiny_dot

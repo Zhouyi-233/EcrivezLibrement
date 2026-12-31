@@ -17,6 +17,8 @@ _PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+# FROZEN (v1.x maintenance policy): do not endlessly append model-specific phrases here;
+# address chattiness of future models via prompts or model selection instead.
 # VLM refusal / prompt-echo / blank-image meta-responses that must NEVER be injected into user apps
 _REFUSAL_META_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Exact empty/blank placeholders (never match bare words like "empty"/"none"/"blank")

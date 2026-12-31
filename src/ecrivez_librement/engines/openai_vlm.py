@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -23,13 +24,60 @@ from .base import (
 )
 
 
+@dataclass(frozen=True)
+class ProviderCapabilities:
+    disable_reasoning: bool = False
+    use_gbnf_grammar: bool = False
+    skip_auth_on_local: bool = False
+
+
+PROVIDER_CAPABILITIES: dict[str, ProviderCapabilities] = {
+    "lm_studio": ProviderCapabilities(disable_reasoning=True, skip_auth_on_local=True),
+    "llama_cpp": ProviderCapabilities(use_gbnf_grammar=True, skip_auth_on_local=True),
+    "ollama": ProviderCapabilities(disable_reasoning=True, skip_auth_on_local=True),
+    "gemini": ProviderCapabilities(disable_reasoning=True),
+    "openai": ProviderCapabilities(),
+    "siliconflow": ProviderCapabilities(),
+    "custom": ProviderCapabilities(),
+}
+
+
+@dataclass
+class _EndpointCompatState:
+    reasoning_effort_unsupported: bool = False
+    grammar_unsupported: bool = False
+    use_max_completion_tokens: bool = False
+    omit_temperature: bool = False
+
+
+_ENDPOINT_COMPAT_CACHE: dict[tuple[str, str, str], _EndpointCompatState] = {}
+
+
+def clear_endpoint_compat_cache() -> None:
+    """Reset learned per-endpoint HTTP 400 compatibility flags (primarily for tests)."""
+    _ENDPOINT_COMPAT_CACHE.clear()
+
+
 class OpenAICompatibleVLMBackend(RecognizerBackend):
     def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self._reasoning_effort_unsupported = False
-        self._grammar_unsupported = False
-        self._use_max_completion_tokens = False
-        self._omit_temperature = False
+
+    def _capabilities(self) -> ProviderCapabilities:
+        return PROVIDER_CAPABILITIES.get(self.config.provider_preset, ProviderCapabilities())
+
+    def _compat_state(self, url: str) -> _EndpointCompatState:
+        key = (
+            self.config.provider_preset,
+            url.strip().rstrip("/"),
+            self.config.model.strip(),
+        )
+        state = _ENDPOINT_COMPAT_CACHE.get(key)
+        if state is None:
+            if len(_ENDPOINT_COMPAT_CACHE) >= 64:
+                _ENDPOINT_COMPAT_CACHE.clear()
+            state = _EndpointCompatState()
+            _ENDPOINT_COMPAT_CACHE[key] = state
+        return state
 
     def _endpoint(self, suffix: str) -> str:
         base = self.config.api_base_url.strip().rstrip("/")
@@ -44,11 +92,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
     def _headers(self, url: str = "") -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         # Never leak cloud API keys to local loopback inference presets
-        if (
-            url
-            and self._is_local_url(url)
-            and self.config.provider_preset in ("lm_studio", "llama_cpp", "ollama")
-        ):
+        if url and self._is_local_url(url) and self._capabilities().skip_auth_on_local:
             return headers
         key = self.config.api_key.strip()
         if key and not key.startswith(DPAPI_PREFIX):
@@ -60,9 +104,9 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         return host in ("localhost", "127.0.0.1", "::1")
 
     def _should_disable_reasoning(self, url: str) -> bool:
-        if self._reasoning_effort_unsupported:
+        if self._compat_state(url).reasoning_effort_unsupported:
             return False
-        if self.config.provider_preset in ("lm_studio", "gemini", "ollama"):
+        if self._capabilities().disable_reasoning:
             return True
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
@@ -71,9 +115,9 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         return self._is_local_url(url) and parsed.port in (1234, 11434)
 
     def _should_use_gbnf_grammar(self, url: str, mode: str) -> bool:
-        if self._grammar_unsupported or mode != MODE_MULTILINGUAL:
+        if self._compat_state(url).grammar_unsupported or mode != MODE_MULTILINGUAL:
             return False
-        if self.config.provider_preset == "llama_cpp":
+        if self._capabilities().use_gbnf_grammar:
             return True
         parsed = urlparse(url)
         return self._is_local_url(url) and parsed.port == 8080
@@ -85,6 +129,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         payload: dict[str, Any],
     ) -> httpx.Response:
         headers = self._headers(url)
+        compat = self._compat_state(url)
         current_payload = dict(payload)
         resp = client.post(url, headers=headers, json=current_payload)
         for _ in range(2):
@@ -98,7 +143,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                 "max_completion_tokens" in err_lower
                 or ("max_tokens" in err_lower and "unsupported" in err_lower)
             ):
-                self._use_max_completion_tokens = True
+                compat.use_max_completion_tokens = True
                 fallback_payload["max_completion_tokens"] = fallback_payload.pop("max_tokens")
                 mutated = True
 
@@ -106,17 +151,17 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                 "temperature" in err_lower
                 and ("unsupported" in err_lower or "default" in err_lower or "not support" in err_lower)
             ):
-                self._omit_temperature = True
+                compat.omit_temperature = True
                 fallback_payload.pop("temperature", None)
                 mutated = True
 
             if not mutated:
                 if "grammar" in fallback_payload:
-                    self._grammar_unsupported = True
+                    compat.grammar_unsupported = True
                     fallback_payload.pop("grammar", None)
                     mutated = True
                 if "reasoning_effort" in fallback_payload:
-                    self._reasoning_effort_unsupported = True
+                    compat.reasoning_effort_unsupported = True
                     fallback_payload.pop("reasoning_effort", None)
                     mutated = True
 
@@ -156,6 +201,8 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         )
         data_url = png_bytes_to_data_url(image_png)
 
+        compat = self._compat_state(url)
+
         def _build_payload(prompt_text: str) -> dict[str, Any]:
             body: dict[str, Any] = {
                 "model": model,
@@ -170,9 +217,9 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
                     },
                 ],
             }
-            if not self._omit_temperature:
+            if not compat.omit_temperature:
                 body["temperature"] = 0.0
-            if self._use_max_completion_tokens:
+            if compat.use_max_completion_tokens:
                 body["max_completion_tokens"] = 512
             else:
                 body["max_tokens"] = 512
