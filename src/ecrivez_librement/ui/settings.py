@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,6 +28,16 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME
 from ..config import DEFAULT_PRESET_ID, PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
+from ..engines.llama_cpp_ctl import (
+    LlamaServerStatus,
+    LocalLlamaModel,
+    detect_llama_cpp_dir,
+    get_llama_server_status,
+    parse_port_from_url,
+    scan_local_models,
+    start_llama_server,
+    stop_llama_server,
+)
 from ..engines.router import ENGINE_VLM, create_backend
 from ..i18n import UI_LANGUAGES, tr
 from .sound import (
@@ -52,6 +63,46 @@ class _ConnectionTestWorker(QThread):
         self.finished_result.emit(ok, msg)
 
 
+class _LlamaStatusWorker(QThread):
+    status_ready = Signal(object)
+
+    def __init__(self, port: int) -> None:
+        super().__init__()
+        self._port = port
+
+    def run(self) -> None:
+        st = get_llama_server_status(port=self._port, timeout=0.8)
+        self.status_ready.emit(st)
+
+
+class _LlamaActionWorker(QThread):
+    action_done = Signal(str, bool, str)
+
+    def __init__(
+        self,
+        action: str,
+        llama_dir: Path | None = None,
+        model: LocalLlamaModel | None = None,
+        port: int = 8080,
+    ) -> None:
+        super().__init__()
+        self._action = action
+        self._llama_dir = llama_dir
+        self._model = model
+        self._port = port
+
+    def run(self) -> None:
+        if self._action == "stop":
+            ok, msg = stop_llama_server(wait_sec=3.5)
+            self.action_done.emit("stop", ok, msg)
+            return
+        if self._llama_dir is None or self._model is None:
+            self.action_done.emit("start", False, "missing_args")
+            return
+        ok, msg = start_llama_server(self._llama_dir, self._model, port=self._port)
+        self.action_done.emit("start", ok, msg)
+
+
 class SettingsDialog(QDialog):
     """Standard focusable dialog so the user can freely type/paste API keys and URLs."""
 
@@ -62,6 +113,11 @@ class SettingsDialog(QDialog):
         self._config = deepcopy(config)
         self._lang = self._config.ui_language or "zh"
         self._worker: _ConnectionTestWorker | None = None
+        self._llama_status_worker: _LlamaStatusWorker | None = None
+        self._llama_action_worker: _LlamaActionWorker | None = None
+        self._llama_models: list[LocalLlamaModel] = []
+        self._llama_status = LlamaServerStatus(state="stopped", port=8080)
+        self._llama_busy_action: str = ""
 
         self.setMinimumWidth(660)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
@@ -69,6 +125,14 @@ class SettingsDialog(QDialog):
         self._build_ui()
         self._populate()
         self._apply_translations()
+        self._refresh_llama_models()
+        self._update_llama_ctl_visibility()
+
+        self._llama_poll_timer = QTimer(self)
+        self._llama_poll_timer.setInterval(2000)
+        self._llama_poll_timer.timeout.connect(self._poll_llama_status)
+        self._llama_poll_timer.start()
+        self._poll_llama_status()
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self._lang, key, **kwargs)
@@ -116,6 +180,45 @@ class SettingsDialog(QDialog):
         self.timeout_spin.setRange(5.0, 120.0)
         self.timeout_spin.setSingleStep(5.0)
         ef.addRow(self.lbl_timeout, self.timeout_spin)
+
+        # --- Local llama.cpp Monitor & Start/Stop Control ---
+        self.lbl_llama_dir = QLabel()
+        self.llama_dir_row_widget = QWidget()
+        llama_dir_row = QHBoxLayout(self.llama_dir_row_widget)
+        llama_dir_row.setContentsMargins(0, 0, 0, 0)
+        self.llama_dir_edit = QLineEdit()
+        self.llama_dir_edit.editingFinished.connect(self._refresh_llama_models)
+        self.browse_llama_dir_btn = QPushButton()
+        self.browse_llama_dir_btn.setMinimumWidth(68)
+        self.browse_llama_dir_btn.clicked.connect(self._on_browse_llama_dir)
+        llama_dir_row.addWidget(self.llama_dir_edit, stretch=1)
+        llama_dir_row.addWidget(self.browse_llama_dir_btn)
+        ef.addRow(self.lbl_llama_dir, self.llama_dir_row_widget)
+
+        self.lbl_llama_ctl = QLabel()
+        self.llama_ctl_row_widget = QWidget()
+        llama_ctl_row = QHBoxLayout(self.llama_ctl_row_widget)
+        llama_ctl_row.setContentsMargins(0, 0, 0, 0)
+        llama_ctl_row.setSpacing(6)
+        self.llama_status_label = QLabel()
+        self.llama_status_label.setMinimumWidth(112)
+        self.llama_model_combo = QComboBox()
+        self.llama_model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.llama_start_btn = QPushButton()
+        self.llama_start_btn.setMinimumWidth(56)
+        self.llama_start_btn.clicked.connect(self._on_llama_start_clicked)
+        self.llama_stop_btn = QPushButton()
+        self.llama_stop_btn.setMinimumWidth(56)
+        self.llama_stop_btn.clicked.connect(self._on_llama_stop_clicked)
+        self.llama_refresh_btn = QPushButton("↻")
+        self.llama_refresh_btn.setFixedWidth(30)
+        self.llama_refresh_btn.clicked.connect(self._on_llama_refresh_clicked)
+        llama_ctl_row.addWidget(self.llama_status_label)
+        llama_ctl_row.addWidget(self.llama_model_combo, stretch=1)
+        llama_ctl_row.addWidget(self.llama_start_btn)
+        llama_ctl_row.addWidget(self.llama_stop_btn)
+        llama_ctl_row.addWidget(self.llama_refresh_btn)
+        ef.addRow(self.lbl_llama_ctl, self.llama_ctl_row_widget)
 
         root.addWidget(self.engine_box)
 
@@ -312,6 +415,13 @@ class SettingsDialog(QDialog):
         self.model_edit.setPlaceholderText(self._t("ph_model"))
         self.lbl_timeout.setText(self._t("lbl_timeout"))
         self.timeout_spin.setSuffix(self._t("suffix_sec"))
+        self.lbl_llama_dir.setText(self._t("lbl_llama_dir"))
+        self.llama_dir_edit.setPlaceholderText(self._t("ph_llama_dir"))
+        self.browse_llama_dir_btn.setText(self._t("btn_browse"))
+        self.lbl_llama_ctl.setText(self._t("lbl_llama_ctl"))
+        self.llama_stop_btn.setText(self._t("llama_btn_stop"))
+        self.llama_refresh_btn.setToolTip(self._t("llama_tip_refresh"))
+        self._render_llama_status()
 
         self.ux_box.setTitle(self._t("group_ux"))
         self.lbl_ui_lang.setText(self._t("lbl_ui_lang"))
@@ -390,6 +500,10 @@ class SettingsDialog(QDialog):
         self.api_key_edit.setText(self._config.api_key)
         self.model_edit.setText(self._config.model)
         self.timeout_spin.setValue(float(self._config.timeout_sec))
+        detected_llama = detect_llama_cpp_dir(self._config.llama_cpp_dir)
+        self.llama_dir_edit.setText(
+            self._config.llama_cpp_dir or (str(detected_llama) if detected_llama else "")
+        )
         enabled = set(self._config.selected_scripts)
         for code, cb in self.script_checkboxes.items():
             cb.setChecked(code in enabled)
@@ -464,12 +578,187 @@ class SettingsDialog(QDialog):
     def _on_preset_changed(self) -> None:
         preset_id = str(self.preset_combo.currentData() or "")
         preset = PROVIDER_PRESETS.get(preset_id)
-        if not preset:
+        if preset:
+            if preset["api_base_url"]:
+                self.base_url_edit.setText(preset["api_base_url"])
+            if preset["model"]:
+                self.model_edit.setText(preset["model"])
+        self._update_llama_ctl_visibility()
+        self._poll_llama_status()
+
+    def _llama_port(self) -> int:
+        preset_id = str(self.preset_combo.currentData() or "")
+        if preset_id == "llama_cpp":
+            return parse_port_from_url(self.base_url_edit.text().strip(), default_port=8080)
+        return 8080
+
+    def _on_browse_llama_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            self._t("dlg_pick_llama_dir"),
+            self.llama_dir_edit.text().strip(),
+        )
+        if folder:
+            self.llama_dir_edit.setText(folder)
+            self._refresh_llama_models()
+
+    def _refresh_llama_models(self) -> None:
+        llama_dir = detect_llama_cpp_dir(self.llama_dir_edit.text().strip())
+        self._llama_models = scan_local_models(llama_dir)
+        prev_alias = ""
+        cur_idx = self.llama_model_combo.currentIndex()
+        if 0 <= cur_idx < self.llama_model_combo.count():
+            prev_data = self.llama_model_combo.itemData(cur_idx)
+            if isinstance(prev_data, LocalLlamaModel):
+                prev_alias = prev_data.alias
+
+        self.llama_model_combo.blockSignals(True)
+        self.llama_model_combo.clear()
+        if not self._llama_models:
+            self.llama_model_combo.addItem(self._t("llama_no_models"), None)
+        else:
+            target_alias = (
+                prev_alias
+                or self._llama_status.active_model
+                or self.model_edit.text().strip().lower()
+            )
+            sel_idx = 0
+            for idx, m in enumerate(self._llama_models):
+                self.llama_model_combo.addItem(m.label(), m)
+                self.llama_model_combo.setItemData(idx, str(m.gguf_path), Qt.ItemDataRole.ToolTipRole)
+                if target_alias and m.alias == target_alias.lower():
+                    sel_idx = idx
+            self.llama_model_combo.setCurrentIndex(sel_idx)
+        self.llama_model_combo.blockSignals(False)
+        self._render_llama_status()
+
+    def _update_llama_ctl_visibility(self) -> None:
+        is_llama_preset = str(self.preset_combo.currentData() or "") == "llama_cpp"
+        is_running_elsewhere = (
+            not is_llama_preset and self._llama_status.state in ("running", "loading")
+        )
+        self.lbl_llama_dir.setVisible(is_llama_preset)
+        self.llama_dir_row_widget.setVisible(is_llama_preset)
+        show_ctl = is_llama_preset or is_running_elsewhere
+        self.lbl_llama_ctl.setVisible(show_ctl)
+        self.llama_ctl_row_widget.setVisible(show_ctl)
+        self.llama_model_combo.setVisible(is_llama_preset)
+        self.llama_start_btn.setVisible(is_llama_preset)
+        self.llama_refresh_btn.setVisible(is_llama_preset)
+        self.adjustSize()
+
+    def _render_llama_status(self) -> None:
+        st = self._llama_status
+        busy = bool(self._llama_busy_action)
+        if self._llama_busy_action == "start":
+            text = self._t("llama_status_starting")
+            color = "#D97706"
+        elif self._llama_busy_action == "stop":
+            text = self._t("llama_status_stopping")
+            color = "#D97706"
+        elif st.state == "running":
+            if st.active_model:
+                text = self._t("llama_status_running", model=st.active_model)
+            else:
+                text = self._t("llama_status_running_plain")
+            color = "#059669"
+        elif st.state == "loading":
+            text = self._t("llama_status_loading")
+            color = "#D97706"
+        else:
+            text = self._t("llama_status_stopped")
+            color = "#6B7280"
+
+        self.llama_status_label.setText(text)
+        self.llama_status_label.setStyleSheet(f"color: {color}; font-weight: 600;")
+
+        has_models = bool(self._llama_models)
+        is_alive = st.state in ("running", "loading")
+        self.llama_start_btn.setText(
+            self._t("llama_btn_switch") if is_alive else self._t("llama_btn_start")
+        )
+        self.llama_start_btn.setEnabled((not busy) and has_models)
+        self.llama_stop_btn.setEnabled((not busy) and is_alive)
+        self.llama_refresh_btn.setEnabled(not busy)
+
+    def _poll_llama_status(self) -> None:
+        if self._llama_status_worker is not None and self._llama_status_worker.isRunning():
             return
-        if preset["api_base_url"]:
-            self.base_url_edit.setText(preset["api_base_url"])
-        if preset["model"]:
-            self.model_edit.setText(preset["model"])
+        self._llama_status_worker = _LlamaStatusWorker(self._llama_port())
+        self._llama_status_worker.status_ready.connect(self._on_llama_status_ready)
+        self._llama_status_worker.start()
+
+    def _on_llama_status_ready(self, st: LlamaServerStatus) -> None:
+        prev_state = self._llama_status.state
+        self._llama_status = st
+        if self._llama_busy_action == "start" and st.state == "running":
+            self._llama_busy_action = ""
+        elif self._llama_busy_action == "stop" and st.state == "stopped":
+            self._llama_busy_action = ""
+        self._render_llama_status()
+        if (prev_state == "stopped") != (st.state == "stopped"):
+            self._update_llama_ctl_visibility()
+
+    def _on_llama_refresh_clicked(self) -> None:
+        self._refresh_llama_models()
+        self._poll_llama_status()
+
+    def _on_llama_start_clicked(self) -> None:
+        if self._llama_action_worker is not None and self._llama_action_worker.isRunning():
+            return
+        llama_dir = detect_llama_cpp_dir(self.llama_dir_edit.text().strip())
+        if llama_dir is None:
+            self.status_label.setStyleSheet("color: #DC2626; font-size: 12px;")
+            self.status_label.setText(self._t("llama_err_no_dir"))
+            return
+        model = self.llama_model_combo.currentData()
+        if not isinstance(model, LocalLlamaModel):
+            self.status_label.setStyleSheet("color: #DC2626; font-size: 12px;")
+            self.status_label.setText(self._t("llama_err_no_model"))
+            return
+
+        self.llama_dir_edit.setText(str(llama_dir))
+        self.model_edit.setText(model.alias)
+        self._llama_busy_action = "start"
+        self._render_llama_status()
+        self._llama_action_worker = _LlamaActionWorker(
+            action="start",
+            llama_dir=llama_dir,
+            model=model,
+            port=self._llama_port(),
+        )
+        self._llama_action_worker.action_done.connect(self._on_llama_action_done)
+        self._llama_action_worker.start()
+
+    def _on_llama_stop_clicked(self) -> None:
+        if self._llama_action_worker is not None and self._llama_action_worker.isRunning():
+            return
+        self._llama_busy_action = "stop"
+        self._render_llama_status()
+        self._llama_action_worker = _LlamaActionWorker(action="stop", port=self._llama_port())
+        self._llama_action_worker.action_done.connect(self._on_llama_action_done)
+        self._llama_action_worker.start()
+
+    def _on_llama_action_done(self, action: str, ok: bool, msg: str) -> None:
+        if not ok:
+            self._llama_busy_action = ""
+            self.status_label.setStyleSheet("color: #DC2626; font-size: 12px;")
+            self.status_label.setText(f"llama.cpp {action} failed: {msg}")
+        elif action == "stop":
+            self._llama_busy_action = ""
+        self._render_llama_status()
+        self._poll_llama_status()
+
+    def _stop_background_workers(self) -> None:
+        if hasattr(self, "_llama_poll_timer"):
+            self._llama_poll_timer.stop()
+        for worker in (self._worker, self._llama_status_worker, self._llama_action_worker):
+            if worker is not None and worker.isRunning():
+                worker.wait(1500)
+
+    def done(self, result: int) -> None:
+        self._stop_background_workers()
+        super().done(result)
 
     def _toggle_key_visibility(self, checked: bool) -> None:
         self.api_key_edit.setEchoMode(
@@ -484,6 +773,7 @@ class SettingsDialog(QDialog):
         cfg.api_base_url = self.base_url_edit.text().strip()
         cfg.api_key = self.api_key_edit.text().strip()
         cfg.model = self.model_edit.text().strip()
+        cfg.llama_cpp_dir = self.llama_dir_edit.text().strip()
         cfg.timeout_sec = float(self.timeout_spin.value())
         cfg.ui_language = str(self.ui_lang_combo.currentData() or "zh")
         cfg.mode = str(self.mode_combo.currentData() or MODE_MULTILINGUAL)

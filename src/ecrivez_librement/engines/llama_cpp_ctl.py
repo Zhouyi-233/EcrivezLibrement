@@ -167,11 +167,10 @@ def is_llama_server_process_running() -> bool:
         proc = subprocess.run(
             ["tasklist", "/FI", f"IMAGENAME eq {_SERVER_EXE_NAME}", "/FO", "CSV", "/NH"],
             capture_output=True,
-            text=True,
             timeout=3.0,
             creationflags=_creation_flags_hidden(),
         )
-        out = (proc.stdout or "").lower()
+        out = (proc.stdout or b"").decode("utf-8", errors="ignore").lower()
         return _SERVER_EXE_NAME.lower() in out
     except Exception:
         return False
@@ -270,7 +269,6 @@ def stop_llama_server(wait_sec: float = 3.5) -> tuple[bool, str]:
         subprocess.run(
             ["taskkill", "/IM", _SERVER_EXE_NAME, "/F"],
             capture_output=True,
-            text=True,
             timeout=5.0,
             creationflags=_creation_flags_hidden(),
         )
