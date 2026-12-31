@@ -56,6 +56,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
         context_text: str = "",
         math_wrap: str = "inline",
         selected_scripts: list[str] | None = None,
+        visual_hints: list[str] | None = None,
     ) -> RecognitionResult:
         model = self.config.model.strip()
         if not model:
@@ -68,6 +69,7 @@ class OpenAICompatibleVLMBackend(RecognizerBackend):
             languages_hint=languages_hint or build_languages_description(self.config),
             context_text=context_text,
             selected_scripts=active_scripts,
+            visual_hints=visual_hints,
         )
         data_url = png_bytes_to_data_url(image_png)
 

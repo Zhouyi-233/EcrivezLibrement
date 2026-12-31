@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+import tempfile
 import time
 from collections import deque
 from copy import deepcopy
+from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QMouseEvent, QPainter, QPainterPath, QPen, QTabletEvent
@@ -21,10 +23,15 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME
 from ..config import AppConfig, build_languages_description, save_config
-from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL, RecognitionResult
+from ..engines.base import (
+    DIAERESIS_VISUAL_HINT,
+    MODE_MATH_LATEX,
+    MODE_MULTILINGUAL,
+    RecognitionResult,
+)
 from ..engines.router import backend_display_label, create_backend
 from ..i18n import tr
-from ..ink.gestures import detect_scribble_erase
+from ..ink.gestures import detect_diaeresis_pairs, detect_scribble_erase
 from ..ink.renderer import render_strokes_to_png
 from ..ink.stroke import Stroke, StrokeHistory, union_bbox
 from ..platform.win32_input import (
@@ -97,10 +104,24 @@ class _RecognizeWorker(QThread):
 
     def run(self) -> None:
         try:
+            diaeresis_pairs: list[tuple[int, int]] = []
+            visual_hints: list[str] = []
+            if self._mode == MODE_MULTILINGUAL:
+                scripts = self._config.selected_scripts or []
+                if (not scripts) or ("fr" in scripts):
+                    diaeresis_pairs = detect_diaeresis_pairs(self._strokes)
+                    if diaeresis_pairs:
+                        visual_hints.append(DIAERESIS_VISUAL_HINT)
+
             png_bytes = render_strokes_to_png(
                 self._strokes,
                 base_stroke_width=self._config.stroke_width,
+                diaeresis_pairs=diaeresis_pairs,
             )
+            try:
+                Path(tempfile.gettempdir(), "ecrivez_librement_last_ink.png").write_bytes(png_bytes)
+            except Exception:
+                pass
             backend = create_backend(self._config)
             result = backend.recognize(
                 image_png=png_bytes,
@@ -109,6 +130,7 @@ class _RecognizeWorker(QThread):
                 context_text=self._context_text,
                 math_wrap=self._config.math_wrap,
                 selected_scripts=self._config.selected_scripts,
+                visual_hints=visual_hints or None,
             )
             self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
         except Exception as exc:

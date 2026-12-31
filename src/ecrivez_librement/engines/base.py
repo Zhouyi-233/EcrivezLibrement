@@ -36,7 +36,8 @@ SCRIPT_PROMPT_RULES: dict[str, str] = {
         "- French cursive & diacritics (é, è, ê, ë, à, â, ç, î, ï, ô, ù, û, ü, œ, æ): "
         "diacritics are MANDATORY — NEVER simplify accented French words into plain ASCII even if the plain word is more frequent "
         "(e.g. keep trema ¨: maïs ≠ mais, Noël ≠ Noel; où ≠ ou, dû ≠ du). "
-        "A single dot or tiny flick above 'i'/'j' is plain 'i'/'j', while a clear ^ hat is 'î'. "
+        "Distinguish circumflex (^: î/ê/â/ô/û), diaeresis (¨: ï/ë/ü), acute (´: é), grave (`: è/à/ù), and cedilla (¸: ç) strictly as drawn; "
+        "a single dot or tiny flick above 'i'/'j' is plain 'i'/'j', while a clear ^ hat is 'î'. "
         "When TWO separate dots (¨) appear above a letter, choose the base letter by stroke count: "
         "2 vertical peaks joined by a bottom U-cup (even if narrow in cursive) + ¨ = 'ü'; "
         "1 single vertical stem + ¨ = 'ï'; curved/looped 'e' + ¨ = 'ë'. "
@@ -57,11 +58,20 @@ SCRIPT_PROMPT_RULES: dict[str, str] = {
 }
 
 
+DIAERESIS_VISUAL_HINT = (
+    "Visual hint from stroke coordinates: Two distinct horizontal floating dots (diaeresis/tréma ¨) "
+    "were explicitly drawn above a letter. If this is a Latin word/letter, you MUST preserve the diaeresis "
+    "(e.g. ï in maïs/naïf, ë in Noël, ü — NEVER normalize it to a higher-frequency unaccented word like 'mais' or plain 'i'); "
+    "if it is a Chinese character, transcribe normally."
+)
+
+
 def build_prompts(
     mode: str,
     languages_hint: str,
     context_text: str = "",
     selected_scripts: list[str] | tuple[str, ...] | None = None,
+    visual_hints: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[str, str]:
     """Build (system_prompt, user_prompt) with strictly decoupled per-script rules."""
     if mode == MODE_MATH_LATEX:
@@ -104,6 +114,11 @@ def build_prompts(
     system_prompt = "\n".join(rule_lines)
 
     parts = [f"Enabled scripts/languages: {languages_hint or 'Multilingual handwriting'}."]
+    if visual_hints:
+        for hint in visual_hints:
+            h_clean = (hint or "").strip()
+            if h_clean:
+                parts.append(h_clean)
     cleaned_ctx = context_text.strip()
     if cleaned_ctx:
         parts.append(
@@ -155,6 +170,7 @@ class RecognizerBackend(ABC):
         context_text: str = "",
         math_wrap: str = "inline",
         selected_scripts: list[str] | None = None,
+        visual_hints: list[str] | None = None,
     ) -> RecognitionResult:
         """Recognize handwritten ink from PNG bytes."""
 

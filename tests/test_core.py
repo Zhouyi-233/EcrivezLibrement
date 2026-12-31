@@ -243,6 +243,7 @@ def test_engine_router_extension_interface_and_legacy_fallback(tmp_path: Path) -
             context_text="",
             math_wrap="inline",
             selected_scripts=None,
+            visual_hints=None,
         ):
             return RecognitionResult(text="ok", raw_text="ok", latency_ms=1.0, model="dummy")
 
@@ -319,3 +320,83 @@ def test_sound_presets_volume_and_custom_hook(tmp_path: Path) -> None:
     import sys
     if sys.platform == "win32":
         assert play_commit_sound(AppConfig(sound_preset=SOUND_DING, sound_volume=0.05))
+
+
+def test_online_diaeresis_detection_and_anti_merge_rendering() -> None:
+    from ecrivez_librement.engines.base import DIAERESIS_VISUAL_HINT
+    from ecrivez_librement.ink.gestures import detect_diaeresis_pairs
+
+    def _s(pts):
+        st = Stroke()
+        for i, (x, y) in enumerate(pts):
+            st.add_point(float(x), float(y), i * 0.015, 0.55)
+        return st
+
+    # 1. 'maïs' (2 micro-dab dots above i) -> detected
+    mais_2 = [
+        _s([(40, 180), (46, 130), (54, 180), (62, 130), (70, 180), (78, 130), (86, 180)]),
+        _s([(124, 140), (108, 134), (98, 155), (104, 180), (120, 178), (126, 140), (128, 180)]),
+        _s([(148, 152), (156, 132), (156, 180), (168, 174)]),
+        _s([(148, 108), (149, 109)]),
+        _s([(164, 108), (165, 109)]),
+        _s([(194, 136), (178, 134), (176, 152), (194, 162), (194, 178), (176, 180)]),
+    ]
+    pairs = detect_diaeresis_pairs(mais_2)
+    assert pairs == [(3, 4)]
+
+    # 2. 'mais' (single dot) -> NOT detected
+    mais_1 = mais_2[:3] + [_s([(156, 108)])] + mais_2[5:]
+    assert detect_diaeresis_pairs(mais_1) == []
+
+    # 3. 'naïf' (tall 'f' rises higher than the two dots, local slice still detects ¨) -> detected
+    naif_2 = [
+        _s([(40, 180), (46, 132), (56, 180), (66, 132), (76, 180)]),
+        _s([(114, 140), (98, 134), (88, 155), (94, 180), (110, 178), (116, 140), (118, 180)]),
+        _s([(138, 152), (146, 132), (146, 180), (158, 174)]),
+        _s([(138, 108)]),
+        _s([(154, 108)]),
+        _s([(188, 92), (176, 92), (174, 132), (174, 192)]),
+        _s([(164, 142), (188, 142)]),
+    ]
+    assert detect_diaeresis_pairs(naif_2) == [(3, 4)]
+
+    # 4. 'midi' (two 'i' dots separated by tall 'd' ascender) -> NOT detected
+    midi = [
+        _s([(40, 180), (50, 135), (60, 180), (70, 135), (80, 180)]),
+        _s([(96, 135), (96, 180)]),
+        _s([(96, 112)]),  # first i dot
+        _s([(118, 135), (108, 155), (118, 180), (120, 90), (120, 180)]),  # tall 'd' ascender
+        _s([(138, 135), (138, 180)]),
+        _s([(138, 112)]),  # second i dot
+    ]
+    assert detect_diaeresis_pairs(midi) == []
+
+    # 5. 'ici' (two 'i' dots separated by full letter 'c') -> NOT detected
+    ici = [
+        _s([(80, 135), (80, 180)]),
+        _s([(80, 112)]),
+        _s([(126, 138), (108, 138), (102, 158), (108, 180), (128, 178)]),
+        _s([(150, 135), (150, 180)]),
+        _s([(150, 112)]),
+    ]
+    assert detect_diaeresis_pairs(ici) == []
+
+    # 6. Anti-merge rendering keeps crisp white gap between ultra-tight dots & injects visual hint cleanly
+    tight_u = [
+        _s([(84, 130), (88, 180), (104, 190), (122, 178), (126, 130)]),
+        _s([(102, 104)]),
+        _s([(108, 104)]),
+    ]
+    tight_pairs = detect_diaeresis_pairs(tight_u)
+    assert tight_pairs == [(1, 2)]
+    png = render_strokes_to_png(tight_u, diaeresis_pairs=tight_pairs)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+
+    sys_p, user_p = build_prompts(
+        mode=MODE_MULTILINGUAL,
+        languages_hint="French",
+        selected_scripts=["zh_hans", "fr", "en"],
+        visual_hints=[DIAERESIS_VISUAL_HINT],
+    )
+    assert "Visual hint from stroke coordinates" in user_p
+    assert "Esperanto" not in sys_p

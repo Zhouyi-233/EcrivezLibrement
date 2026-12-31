@@ -294,3 +294,139 @@ def detect_scribble_erase(
         return []
 
     return hits
+
+
+def is_dot_like_stroke(stroke: Stroke, ref_height: float) -> bool:
+    """Return True if a stroke is a small pen tap / dot (1-point or tiny micro-dab)."""
+    bbox = stroke.bbox()
+    if bbox is None:
+        return False
+    w = bbox[2] - bbox[0]
+    h = bbox[3] - bbox[1]
+    max_dim = max(14.0, 0.22 * ref_height)
+    if w > max_dim or h > max_dim:
+        return False
+    pts = [(p.x, p.y) for p in stroke.points]
+    length = _path_length(pts)
+    return length <= max(26.0, 0.34 * ref_height)
+
+
+def detect_diaeresis_pairs(strokes: list[Stroke]) -> list[tuple[int, int]]:
+    """Detect horizontal floating double-dot pairs (diaeresis/trema ¨) above letter bodies.
+
+    Returns sorted list of (left_idx, right_idx) stroke indices.
+    Guards against:
+      - Separate 'i' dots in words like 'ici', 'midi', 'fini' (spacing + intervening ascenders)
+      - Long slanted strokes (e.g. Chinese 撇/捺) via strict dot-size thresholds
+      - Tall neighboring letters (e.g. 'f' in 'naïf', 'N'/'l' in 'Noël') via local X-slice height
+    """
+    if len(strokes) < 3:
+        return []
+
+    boxes: list[tuple[float, float, float, float] | None] = [s.bbox() for s in strokes]
+    valid_boxes = [b for b in boxes if b is not None]
+    if len(valid_boxes) < 3:
+        return []
+
+    total_min_y = min(b[1] for b in valid_boxes)
+    total_max_y = max(b[3] for b in valid_boxes)
+    total_h = total_max_y - total_min_y
+    if total_h < 18.0:
+        return []
+
+    dot_indices: list[int] = []
+    body_indices: list[int] = []
+    for idx, stroke in enumerate(strokes):
+        if boxes[idx] is None:
+            continue
+        if is_dot_like_stroke(stroke, total_h):
+            dot_indices.append(idx)
+        else:
+            body_indices.append(idx)
+
+    if len(dot_indices) < 2 or not body_indices:
+        return []
+
+    body_pts: list[tuple[float, float]] = []
+    for bi in body_indices:
+        for pt in strokes[bi].points:
+            body_pts.append((pt.x, pt.y))
+    if not body_pts:
+        return []
+
+    body_min_y = min(y for _, y in body_pts)
+    body_max_y = max(y for _, y in body_pts)
+    body_h = max(24.0, body_max_y - body_min_y)
+
+    # Precompute dot centers
+    dot_info: list[tuple[int, float, float]] = []
+    for di in dot_indices:
+        b = boxes[di]
+        assert b is not None
+        dot_info.append((di, (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5))
+    dot_info.sort(key=lambda item: item[1])
+
+    pairs: list[tuple[int, int]] = []
+    used: set[int] = set()
+
+    for a_pos in range(len(dot_info)):
+        li, lx, ly = dot_info[a_pos]
+        if li in used:
+            continue
+        best_match: tuple[float, int] | None = None
+        for b_pos in range(a_pos + 1, len(dot_info)):
+            ri, rx, ry = dot_info[b_pos]
+            if ri in used:
+                continue
+            dx = rx - lx
+            if dx < max(4.0, 0.06 * body_h):
+                continue
+            if dx > max(36.0, 0.44 * body_h):
+                break
+            dy = abs(ry - ly)
+            if dy > max(10.0, 0.20 * body_h):
+                continue
+
+            # Reject if a tall body stem (like 'd', 'l', 't' in 'midi'/'lit') rises between the two dots
+            inner_l = lx + 0.15 * dx
+            inner_r = rx - 0.15 * dx
+            dot_bottom_y = max(ly, ry)
+            has_intervening_ascender = any(
+                inner_l <= px <= inner_r and py < dot_bottom_y + 4.0
+                for px, py in body_pts
+            )
+            if has_intervening_ascender:
+                continue
+
+            # Check local letter body directly beneath the pair (handles tall neighbors like 'f' in 'naïf'
+            # as well as hollow open-top letters like 'ü' where peaks sit on either side of the cup)
+            mid_x = 0.5 * (lx + rx)
+            x_win = max(24.0, 0.42 * body_h, 0.75 * dx + 10.0)
+            local_ys = [py for px, py in body_pts if abs(px - mid_x) <= x_win]
+            if not local_ys:
+                continue
+            local_top = min(local_ys)
+            local_bot = max(local_ys)
+            local_h = max(24.0, local_bot - local_top)
+
+            # Both dots must float above (or at the very top of) the local letter body, within reach
+            if dot_bottom_y > local_top + 0.18 * local_h:
+                continue
+            if local_top - dot_bottom_y > max(48.0, 0.78 * local_h):
+                continue
+
+            # Also guard dx against local letter height (prevents 'ici' wide-gap two 'i' dots)
+            if dx > max(34.0, 0.58 * local_h):
+                continue
+
+            score = dx + dy * 1.5
+            if best_match is None or score < best_match[0]:
+                best_match = (score, ri)
+
+        if best_match is not None:
+            ri = best_match[1]
+            pairs.append((li, ri))
+            used.add(li)
+            used.add(ri)
+
+    return pairs

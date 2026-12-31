@@ -8,6 +8,7 @@ import math
 
 from PIL import Image, ImageDraw
 
+from .gestures import detect_diaeresis_pairs
 from .stroke import Stroke, union_bbox
 
 
@@ -18,12 +19,12 @@ def render_strokes_to_png(
     max_side: int = 1024,
     base_stroke_width: float = 4.0,
     supersample: int = 2,
+    diaeresis_pairs: list[tuple[int, int]] | None = None,
 ) -> bytes:
-    """Render vector strokes to a smooth, anti-aliased dark-on-white PNG for vision models.
+    """Render vector strokes to a smooth, anti-aliased black-on-white PNG for vision models.
 
     Uses quadratic Bezier smoothing (matching InkSurface), proportional stroke scaling,
-    and balanced breathing margins so isolated lowercase cursive letters (like 'u', 'i', 'e')
-    keep natural roundness instead of turning into spiky thin zig-zags.
+    crisp dot fidelity, and anti-merge separation for tight diaeresis (¨) dot pairs.
     """
     bbox = union_bbox(strokes)
     if bbox is None:
@@ -35,8 +36,8 @@ def render_strokes_to_png(
 
     # Gentle scale with generous breathing room so small lowercase cursive keeps natural proportion
     scale = 1.0
-    if raw_h < 90.0:
-        scale = min(2.2, 90.0 / raw_h)
+    if raw_h < 100.0:
+        scale = min(2.2, 100.0 / raw_h)
     eff_pad = max(padding, int(round(raw_h * scale * 0.34)))
     est_w = raw_w * scale + 2 * eff_pad
     est_h = raw_h * scale + 2 * eff_pad
@@ -54,22 +55,52 @@ def render_strokes_to_png(
     img = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
     draw = ImageDraw.Draw(img)
 
-    ink_rgb = (15, 18, 25)
+    ink_rgb = (0, 0, 0)
     offset_x = (out_w - raw_w * scale) * 0.5 - min_x * scale
     offset_y = (out_h - raw_h * scale) * 0.5 - min_y * scale
     # Scale stroke thickness gently with zoom so enlarged small letters don't turn razor-thin
     w_scale = scale ** 0.72
 
-    for stroke in strokes:
+    # Anti-merge horizontal nudge for very tight diaeresis (¨) dot pairs so ViT never fuses them
+    pairs = detect_diaeresis_pairs(strokes) if diaeresis_pairs is None else diaeresis_pairs
+    dot_x_shift: dict[int, float] = {}
+    dot_indices_set: set[int] = set()
+    est_dot_r = max(2.6 * ss, base_stroke_width * w_scale * 0.62 * ss)
+    min_white_gap = 4.2 * ss
+    for li, ri in pairs:
+        dot_indices_set.add(li)
+        dot_indices_set.add(ri)
+        lb = strokes[li].bbox()
+        rb = strokes[ri].bbox()
+        if lb is None or rb is None:
+            continue
+        lcx = ((lb[0] + lb[2]) * 0.5 * scale + offset_x) * ss
+        rcx = ((rb[0] + rb[2]) * 0.5 * scale + offset_x) * ss
+        current_gap = (rcx - lcx) - 2.0 * est_dot_r
+        if current_gap < min_white_gap:
+            nudge = min(3.2 * ss, (min_white_gap - current_gap) * 0.5)
+            dot_x_shift[li] = -nudge
+            dot_x_shift[ri] = nudge
+
+    for idx, stroke in enumerate(strokes):
         raw_pts = stroke.points
         if not raw_pts:
             continue
+        x_shift = dot_x_shift.get(idx, 0.0)
         pts = [
-            ((p.x * scale + offset_x) * ss, (p.y * scale + offset_y) * ss, p.pressure)
+            ((p.x * scale + offset_x) * ss + x_shift, (p.y * scale + offset_y) * ss, p.pressure)
             for p in raw_pts
         ]
-        if len(pts) == 1:
-            cx, cy, pr = pts[0]
+        s_box = stroke.bbox()
+        is_tiny_dab = (
+            s_box is not None
+            and (s_box[2] - s_box[0]) <= 6.5
+            and (s_box[3] - s_box[1]) <= 6.5
+        )
+        if len(pts) == 1 or (is_tiny_dab and idx in dot_indices_set):
+            cx = sum(p[0] for p in pts) / len(pts)
+            cy = sum(p[1] for p in pts) / len(pts)
+            pr = sum(p[2] for p in pts) / len(pts)
             r = max(2.6 * ss, base_stroke_width * w_scale * (0.62 + 0.68 * pr) * 0.62 * ss)
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=ink_rgb)
             continue
