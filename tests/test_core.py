@@ -164,6 +164,11 @@ def test_config_roundtrip(tmp_path: Path) -> None:
     assert loaded.ui_language == "fr"
     assert loaded.fullscreen_opacity == pytest.approx(0.18)
     assert loaded.debounce_ms == 650
+    assert loaded.debug_logging is False
+
+    dbg_file = tmp_path / "debug_on.json"
+    save_config(AppConfig(debug_logging=True), dbg_file)
+    assert load_config(dbg_file).debug_logging is True
 
     # Empty API key stays empty string (clean for local-only users)
     empty_file = tmp_path / "empty.json"

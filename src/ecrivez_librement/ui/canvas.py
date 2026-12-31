@@ -121,10 +121,11 @@ class _RecognizeWorker(QThread):
                 base_stroke_width=self._config.stroke_width,
                 diaeresis_pairs=diaeresis_pairs,
             )
-            try:
-                Path(tempfile.gettempdir(), "ecrivez_librement_last_ink.png").write_bytes(png_bytes)
-            except Exception:
-                pass
+            if self._config.debug_logging:
+                try:
+                    Path(tempfile.gettempdir(), "ecrivez_librement_last_ink.png").write_bytes(png_bytes)
+                except Exception:
+                    pass
             backend = create_backend(self._config)
             result = backend.recognize(
                 image_png=png_bytes,
@@ -141,23 +142,24 @@ class _RecognizeWorker(QThread):
                 stripped_out = result.text.strip()
                 if len(stripped_out) > 3 or any(ch.isspace() for ch in stripped_out):
                     result.text = ""
-            try:
-                log_line = (
-                    f"[{datetime.now().strftime('%H:%M:%S')}] "
-                    f"mode={self._mode} has_diaeresis={bool(diaeresis_pairs)} "
-                    f"pairs={diaeresis_pairs} latency={result.latency_ms:.0f}ms "
-                    f"text={result.text!r}\n"
-                )
-                log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
-                if log_path.exists() and log_path.stat().st_size > 65536:
-                    tail = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-80:]
-                    log_path.write_text("\n".join(tail) + "\n", encoding="utf-8")
-                with log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(log_line)
-                if sys.stderr is not None:
-                    sys.stderr.write(log_line)
-            except Exception:
-                pass
+            if self._config.debug_logging:
+                try:
+                    log_line = (
+                        f"[{datetime.now().strftime('%H:%M:%S')}] "
+                        f"mode={self._mode} has_diaeresis={bool(diaeresis_pairs)} "
+                        f"pairs={diaeresis_pairs} latency={result.latency_ms:.0f}ms "
+                        f"text={result.text!r}\n"
+                    )
+                    log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
+                    if log_path.exists() and log_path.stat().st_size > 65536:
+                        tail = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-80:]
+                        log_path.write_text("\n".join(tail) + "\n", encoding="utf-8")
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(log_line)
+                    if sys.stderr is not None:
+                        sys.stderr.write(log_line)
+                except Exception:
+                    pass
             self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
         except Exception as exc:
             self.failed.emit(str(exc), self._strokes)
@@ -1169,16 +1171,17 @@ class FloatingInkWindow(QWidget):
                     # Non-editable area: copy to clipboard instead of injecting into stale focus
                     copied_only = True
                     ok = copy_text_to_clipboard(text)
-                try:
-                    log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
-                    with log_path.open("a", encoding="utf-8") as fh:
-                        fh.write(
-                            f"[{datetime.now().strftime('%H:%M:%S')}] "
-                            f"click_place first={target_candidates[0]} "
-                            f"hit={editable_pt} ct={ct} copied_only={copied_only}\n"
-                        )
-                except Exception:
-                    pass
+                if self.config.debug_logging:
+                    try:
+                        log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
+                        with log_path.open("a", encoding="utf-8") as fh:
+                            fh.write(
+                                f"[{datetime.now().strftime('%H:%M:%S')}] "
+                                f"click_place first={target_candidates[0]} "
+                                f"hit={editable_pt} ct={ct} copied_only={copied_only}\n"
+                            )
+                    except Exception:
+                        pass
                 if self.config.fullscreen_auto_hide:
                     # Retreat to compact floating writing pad instead of vanishing completely
                     self._exit_fullscreen(hide_window=False)

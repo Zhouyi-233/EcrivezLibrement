@@ -104,6 +104,7 @@ class AppConfig:
     fullscreen_opacity: float = 0.22
     fullscreen_auto_hide: bool = True
     fullscreen_click_to_place: bool = False
+    debug_logging: bool = False
     canvas_width: int = 680
     canvas_height: int = 240
     canvas_x: int = -1

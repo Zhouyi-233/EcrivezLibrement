@@ -676,6 +676,9 @@ class SettingsDialog(QDialog):
         inj_row.addWidget(self.lbl_inject)
         inj_row.addWidget(self.inject_combo, stretch=1)
         inj_vbox.addLayout(inj_row)
+
+        self.debug_logging_chk = QCheckBox()
+        inj_vbox.addWidget(self.debug_logging_chk)
         layout.addWidget(inj_card)
 
         layout.addStretch()
@@ -768,6 +771,8 @@ class SettingsDialog(QDialog):
         self.inject_combo.setItemText(0, self._t("inject_auto"))
         self.inject_combo.setItemText(1, self._t("inject_unicode"))
         self.inject_combo.setItemText(2, self._t("inject_clipboard"))
+        self.debug_logging_chk.setText(self._t("chk_debug_logging"))
+        self.debug_logging_chk.setToolTip(self._t("tip_chk_debug_logging"))
 
         # Footer
         self.path_note.setText(self._t("cfg_path_note", path=get_config_path()))
@@ -851,6 +856,7 @@ class SettingsDialog(QDialog):
         self.fs_opacity_slider.setValue(int(round(self._config.fullscreen_opacity * 100)))
         self.fs_auto_hide_chk.setChecked(self._config.fullscreen_auto_hide)
         self.fs_click_place_chk.setChecked(self._config.fullscreen_click_to_place)
+        self.debug_logging_chk.setChecked(self._config.debug_logging)
 
     def _on_sound_preset_changed(self) -> None:
         preset = str(self.sound_preset_combo.currentData() or SOUND_DING)
@@ -1153,6 +1159,7 @@ class SettingsDialog(QDialog):
         cfg.fullscreen_opacity = self.fs_opacity_slider.value() / 100.0
         cfg.fullscreen_auto_hide = self.fs_auto_hide_chk.isChecked()
         cfg.fullscreen_click_to_place = self.fs_click_place_chk.isChecked()
+        cfg.debug_logging = self.debug_logging_chk.isChecked()
         return cfg
 
     def _on_test_clicked(self) -> None:
