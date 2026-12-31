@@ -754,3 +754,41 @@ def test_llama_cpp_ctl_model_scan_args_and_status(tmp_path: Path, monkeypatch: p
     kill_calls.clear()
     assert ctl.stop_managed_llama_servers() == 0
     assert kill_calls == []
+
+    # Auto-warmup waits for /health 200 and sends a 1-frame max_tokens=2 request with GBNF
+    warmup_posts: list[dict] = []
+    health_codes = [503, 200]
+
+    class _WarmupClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url: str):
+            code = health_codes.pop(0) if health_codes else 200
+            return _FakeResp(code)
+
+        def post(self, url: str, headers=None, json=None):
+            warmup_posts.append(dict(json or {}))
+            return _FakeResp(200, {"choices": [{"message": {"content": ""}}]})
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: _WarmupClient())
+    assert ctl.warmup_llama_server(
+        port=8080,
+        model_alias="qwen3.5-9b",
+        selected_scripts=["zh_hans", "fr", "en"],
+        languages_hint="Simplified Chinese (简体中文), French (é è ê ë à â ç î ï ô ù û ü œ æ), English",
+        wait_ready_sec=5.0,
+    )
+    assert len(warmup_posts) == 1
+    assert warmup_posts[0]["max_tokens"] == 2
+    assert warmup_posts[0]["model"] == "qwen3.5-9b"
+    assert "grammar" in warmup_posts[0]
+
+    # Cancelled warmup generation aborts immediately without posting
+    warmup_posts.clear()
+    stale_gen = ctl._current_warmup_gen() - 1
+    assert not ctl.warmup_llama_server(port=8080, expected_gen=stale_gen)
+    assert warmup_posts == []

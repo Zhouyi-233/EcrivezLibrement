@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import io
 import os
 import re
 import shutil
@@ -17,11 +18,16 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
+from PIL import Image, ImageDraw
+
+from ..ink.renderer import png_bytes_to_data_url
+from .base import MODE_MULTILINGUAL, build_allowed_gbnf_grammar, build_prompts
 
 _SPLIT_SHARD_RE = re.compile(r"-(\d{5})-of-\d{5}\.gguf$", re.IGNORECASE)
 _SERVER_EXE_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
 _MANAGED_PIDS_LOCK = threading.Lock()
 _MANAGED_SERVER_PIDS: set[int] = set()
+_WARMUP_GEN = 0
 
 
 @dataclass(frozen=True)
@@ -269,8 +275,127 @@ def get_managed_llama_pids() -> set[int]:
         return set(_MANAGED_SERVER_PIDS)
 
 
+def _bump_warmup_gen() -> int:
+    global _WARMUP_GEN
+    with _MANAGED_PIDS_LOCK:
+        _WARMUP_GEN += 1
+        return _WARMUP_GEN
+
+
+def _current_warmup_gen() -> int:
+    with _MANAGED_PIDS_LOCK:
+        return _WARMUP_GEN
+
+
+def _make_warmup_png_bytes() -> bytes:
+    """Create a tiny 64x64 ink PNG to warm up mmproj vision encoder and Vulkan graphs."""
+    img = Image.new("RGB", (64, 64), "white")
+    draw = ImageDraw.Draw(img)
+    draw.line([(20, 32), (44, 32)], fill="black", width=3)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def warmup_llama_server(
+    port: int = 8080,
+    model_alias: str = "",
+    selected_scripts: list[str] | tuple[str, ...] | None = None,
+    languages_hint: str = "",
+    custom_languages_hint: str = "",
+    wait_ready_sec: float = 25.0,
+    request_timeout_sec: float = 25.0,
+    expected_gen: int | None = None,
+) -> bool:
+    """Wait for llama-server /health 200 and send 1 tiny image to pre-compile Vulkan graphs & KV cache."""
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + wait_ready_sec
+    ready = False
+    while time.monotonic() < deadline:
+        if expected_gen is not None and _current_warmup_gen() != expected_gen:
+            return False
+        try:
+            with httpx.Client(timeout=0.8, trust_env=False) as client:
+                resp = client.get(f"{base}/health")
+                if resp.status_code == 200:
+                    ready = True
+                    break
+        except Exception:
+            pass
+        time.sleep(0.35)
+
+    if not ready:
+        return False
+    if expected_gen is not None and _current_warmup_gen() != expected_gen:
+        return False
+
+    system_prompt, user_prompt = build_prompts(
+        mode=MODE_MULTILINGUAL,
+        languages_hint=languages_hint,
+        selected_scripts=selected_scripts,
+    )
+    data_url = png_bytes_to_data_url(_make_warmup_png_bytes())
+    payload: dict[str, object] = {
+        "model": model_alias or "local",
+        "temperature": 0.0,
+        "max_tokens": 2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                    {"type": "text", "text": user_prompt},
+                ],
+            },
+        ],
+    }
+    grammar = build_allowed_gbnf_grammar(selected_scripts, custom_languages_hint)
+    if grammar:
+        payload["grammar"] = grammar
+
+    try:
+        with httpx.Client(timeout=request_timeout_sec, trust_env=False) as client:
+            resp = client.post(
+                f"{base}/v1/chat/completions",
+                headers={"Content-Type": "application/json"},
+                json=payload,
+            )
+            return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def warmup_llama_server_async(
+    port: int = 8080,
+    model_alias: str = "",
+    selected_scripts: list[str] | tuple[str, ...] | None = None,
+    languages_hint: str = "",
+    custom_languages_hint: str = "",
+) -> threading.Thread:
+    """Spawn a detached daemon thread to warm up Vulkan graphs & KV cache without blocking UI."""
+    gen = _bump_warmup_gen()
+    scripts_copy = list(selected_scripts) if selected_scripts else None
+    t = threading.Thread(
+        target=warmup_llama_server,
+        kwargs={
+            "port": port,
+            "model_alias": model_alias,
+            "selected_scripts": scripts_copy,
+            "languages_hint": languages_hint,
+            "custom_languages_hint": custom_languages_hint,
+            "expected_gen": gen,
+        },
+        name="llama-warmup",
+        daemon=True,
+    )
+    t.start()
+    return t
+
+
 def stop_managed_llama_servers() -> int:
     """Terminate only llama-server PIDs started inside this app session (never external ones)."""
+    _bump_warmup_gen()
     with _MANAGED_PIDS_LOCK:
         pids = list(_MANAGED_SERVER_PIDS)
         _MANAGED_SERVER_PIDS.clear()
@@ -302,6 +427,7 @@ atexit.register(stop_managed_llama_servers)
 
 def stop_llama_server(wait_sec: float = 3.5) -> tuple[bool, str]:
     """Stop running llama-server processes and wait briefly for GPU VRAM release."""
+    _bump_warmup_gen()
     with _MANAGED_PIDS_LOCK:
         _MANAGED_SERVER_PIDS.clear()
     if not is_llama_server_process_running():

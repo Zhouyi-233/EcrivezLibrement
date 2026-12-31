@@ -26,7 +26,14 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME
-from ..config import DEFAULT_PRESET_ID, PROVIDER_PRESETS, SCRIPT_PRESETS, AppConfig, get_config_path
+from ..config import (
+    DEFAULT_PRESET_ID,
+    PROVIDER_PRESETS,
+    SCRIPT_PRESETS,
+    AppConfig,
+    build_languages_description,
+    get_config_path,
+)
 from ..engines.base import MODE_MATH_LATEX, MODE_MULTILINGUAL
 from ..engines.llama_cpp_ctl import (
     LlamaServerStatus,
@@ -37,6 +44,7 @@ from ..engines.llama_cpp_ctl import (
     scan_local_models,
     start_llama_server,
     stop_llama_server,
+    warmup_llama_server_async,
 )
 from ..engines.router import ENGINE_VLM, create_backend
 from ..i18n import UI_LANGUAGES, tr
@@ -746,6 +754,16 @@ class SettingsDialog(QDialog):
             self.status_label.setText(f"llama.cpp {action} failed: {msg}")
         elif action == "stop":
             self._llama_busy_action = ""
+        elif action == "start":
+            # Background 1-frame warmup: pre-compile Vulkan vision/decode graphs & KV cache
+            cfg_now = self._collect_config()
+            warmup_llama_server_async(
+                port=self._llama_port(),
+                model_alias=msg,
+                selected_scripts=cfg_now.selected_scripts,
+                languages_hint=build_languages_description(cfg_now),
+                custom_languages_hint=cfg_now.languages_hint,
+            )
         self._render_llama_status()
         self._poll_llama_status()
 
