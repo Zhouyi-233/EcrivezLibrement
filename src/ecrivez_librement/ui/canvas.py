@@ -141,13 +141,14 @@ class _RecognizeWorker(QThread):
                     f"pairs={diaeresis_pairs} latency={result.latency_ms:.0f}ms "
                     f"text={result.text!r}\n"
                 )
-                sys.stderr.write(log_line)
                 log_path = Path(tempfile.gettempdir(), "ecrivez_librement_debug.log")
                 if log_path.exists() and log_path.stat().st_size > 65536:
                     tail = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-80:]
                     log_path.write_text("\n".join(tail) + "\n", encoding="utf-8")
                 with log_path.open("a", encoding="utf-8") as fh:
                     fh.write(log_line)
+                if sys.stderr is not None:
+                    sys.stderr.write(log_line)
             except Exception:
                 pass
             self.succeeded.emit(result, self._strokes, self._was_fullscreen, self._target_candidates)
